@@ -1,0 +1,88 @@
+[package]
+name = "dottoremote"
+version = "0.14.3"
+edition = "2024"
+description = "Permission-scoped local MCP bridge with OpenAI Tunnel, stdio, HTTP, and optional ngrok ingress."
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "dotrm"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+argon2 = "0.5"
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+chrono = "0.4"
+crossterm = "0.29"
+clap = { version = "4.5", features = ["derive"] }
+fastrand = "2"
+futures-util = "0.3"
+getrandom = "0.4"
+globset = "0.4"
+hex = "0.4"
+hickory-resolver = { version = "0.25", default-features = false, features = ["system-config", "tokio"] }
+hostname = "0.4"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+ignore = "0.4"
+memchr = "2"
+mime_guess = "2"
+ngrok = { version = "0.19", default-features = false, features = ["ring"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rmcp = { version = "3", features = ["server", "macros", "schemars", "transport-io", "transport-streamable-http-server"] }
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2.5"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+# Exact reviewed shared-runtime revision. Dotlink must remain standalone: no sibling path dependency.
+aw-tools = { git = "https://github.com/abird-ai/aw", rev = "20a63a4d4547cc20b2a154787823125b82f5e385", default-features = false, features = ["conformance", "durable"] }
+aw-platform = { git = "https://github.com/abird-ai/aw", rev = "20a63a4d4547cc20b2a154787823125b82f5e385", default-features = false }
+aw-process = { git = "https://github.com/abird-ai/aw", rev = "20a63a4d4547cc20b2a154787823125b82f5e385" }
+aw-mcp-protocol = { git = "https://github.com/abird-ai/aw", rev = "20a63a4d4547cc20b2a154787823125b82f5e385", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+aw-tools-fs-unix = { git = "https://github.com/abird-ai/aw", rev = "20a63a4d4547cc20b2a154787823125b82f5e385" }
+
+[target.'cfg(windows)'.dependencies]
+aw-tools-fs-win = { git = "https://github.com/abird-ai/aw", rev = "20a63a4d4547cc20b2a154787823125b82f5e385" }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3"
+tower = "0.5"
+
+# Local dev/test builds keep incremental compilation enabled for a fast
+# edit->rebuild loop, but debug info is capped: DWARF is the bulk of cached
+# objects, so this shrinks target/debug/incremental and deps while keeping
+# file:line in backtraces. Dependencies carry no debug info at all.
+# (test inherits from dev; stated explicitly to keep intent obvious.)
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
