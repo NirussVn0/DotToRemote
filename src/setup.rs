@@ -82,6 +82,10 @@ impl TransportConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PermissionConfig {
+    /// Pause serving with this profile. Absent or false preserves legacy behavior.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deny_data: bool,
+
     /// Read the directory where dotlink is launched unless disabled.
     #[serde(default = "default_true")]
     pub default_allow: bool,
@@ -164,6 +168,7 @@ impl GpuVendor {
 impl Default for PermissionConfig {
     fn default() -> Self {
         Self {
+            deny_data: false,
             default_allow: true,
             allow_read: Vec::new(),
             allow_write: Vec::new(),
@@ -180,6 +185,15 @@ impl Default for PermissionConfig {
             allow_kvm: false,
             allow_gpu: Vec::new(),
         }
+    }
+}
+
+impl PermissionConfig {
+    fn require_data_access(&self) -> Result<()> {
+        if self.deny_data {
+            bail!("data access is disabled for the selected profile (permissions.deny_data)");
+        }
+        Ok(())
     }
 }
 
@@ -764,6 +778,7 @@ pub(crate) fn inspection_permissions(profile: Option<&str>) -> Result<Permission
         None if profile.is_some() => bail!("selected profile does not exist"),
         None => default_app_config().permissions,
     };
+    permissions.require_data_access()?;
     // Same effective permission layer as normal startup; inspection must stay
     // free of credentials, cache discovery and transport side effects.
     apply_permission_env_overrides(&mut permissions)?;
@@ -800,7 +815,17 @@ impl ProfileEditSnapshot {
 }
 
 fn load_profile_for_edit(profile: Option<&str>) -> Result<ProfileEditSnapshot> {
+    load_profile_for_edit_checked(profile, |_| Ok(()))
+}
+
+fn load_profile_for_edit_checked(
+    profile: Option<&str>,
+    check: impl FnOnce(&AppConfig) -> Result<()>,
+) -> Result<ProfileEditSnapshot> {
     let persisted = read_profile_config_migrated(profile)?;
+    if let Some(config) = persisted.as_ref() {
+        check(config)?;
+    }
     // Management remains usable when the selected Runtime key is missing,
     // malformed, oversized or unreadable. The editor can replace it; actual
     // execution uses the strict mode below and never weakens this failure.
@@ -853,6 +878,9 @@ async fn load_or_setup_with(
 
     if !force_setup {
         if let Some(mut config) = read_profile_config(profile)? {
+            // A saved pause is authoritative for every serving transport.
+            // Check the selected config before credentials or runtime overrides.
+            config.permissions.require_data_access()?;
             // A one-run refusal is authoritative before any lower-priority
             // OpenAI environment setting or private key is consulted.
             if overrides.no_tunnel {
@@ -918,8 +946,18 @@ async fn load_or_setup_with(
         )));
     }
 
-    let edit = load_profile_for_edit(profile)?;
-    interactive_setup(profile, color, edit).await
+    let edit = if force_setup {
+        load_profile_for_edit(profile)?
+    } else {
+        // A selected profile may have appeared since the initial read. Check
+        // the same edit snapshot before opening its selected credential.
+        load_profile_for_edit_checked(profile, |config| config.permissions.require_data_access())?
+    };
+    let setup = interactive_setup(profile, color, edit).await?;
+    if !force_setup && let Some(setup) = setup.as_ref() {
+        setup.config.permissions.require_data_access()?;
+    }
+    Ok(setup)
 }
 
 fn secret_env_connection(
@@ -4723,6 +4761,7 @@ mod tests {
     fn permissions_round_trip_in_jsonc() {
         let mut config = example_config();
         config.permissions = PermissionConfig {
+            deny_data: true,
             default_allow: false,
             allow_read: vec![PathBuf::from("/reference")],
             allow_write: vec![PathBuf::from("generated")],
@@ -4742,6 +4781,7 @@ mod tests {
 
         let serialized = serialize_jsonc(&config).unwrap();
         let parsed: AppConfig = parse_jsonc(&serialized).unwrap();
+        assert!(parsed.permissions.deny_data);
         assert!(!parsed.permissions.default_allow);
         assert_eq!(parsed.permissions.allow_read, [PathBuf::from("/reference")]);
         assert_eq!(parsed.permissions.allow_write, [PathBuf::from("generated")]);

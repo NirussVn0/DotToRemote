@@ -235,6 +235,195 @@ fn initialize_request(id: u64) -> Value {
     })
 }
 
+#[tokio::test]
+async fn stdio_mock_agent_reads_only_its_fixture_scope() {
+    use std::{collections::BTreeMap, time::Duration};
+
+    use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+
+    const ALLOWED: &str = "dotrm-lab-allowed-marker\n";
+    const DENIED: &str = "dotrm-lab-private-marker";
+    const STDOUT_BUDGET: u64 = 1024 * 1024;
+
+    async fn send(stdin: &mut tokio::process::ChildStdin, message: &Value) {
+        stdin
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .expect("send MCP line");
+        stdin.flush().await.expect("flush MCP line");
+    }
+
+    async fn response(stdout: &mut (impl AsyncBufRead + Unpin)) -> Value {
+        loop {
+            let mut line = String::new();
+            let read = stdout.read_line(&mut line).await.expect("read MCP line");
+            assert_ne!(read, 0, "dotrm closed stdout before replying");
+            assert!(line.ends_with('\n'), "incomplete MCP line");
+            assert!(!line.contains(DENIED), "denied fixture contents leaked");
+            if line.trim().is_empty() {
+                continue;
+            }
+            let message: Value = serde_json::from_str(&line).expect("decode MCP JSON-RPC line");
+            assert_eq!(message["jsonrpc"], "2.0", "{message}");
+            if message.get("id").is_some() {
+                return message;
+            }
+            assert!(message["method"].is_string(), "{message}");
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    for (directory, contents) in [("allowed", ALLOWED), ("denied", DENIED)] {
+        std::fs::create_dir(root.join(directory)).unwrap();
+        std::fs::write(root.join(directory).join("marker.txt"), contents).unwrap();
+    }
+    let manifest = include_str!("../examples/plugins/review-checklist.json");
+    let manifest_path = root.join("sample-plugin.json");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    let mut installer = Command::new(env!("CARGO_BIN_EXE_dotrm"));
+    installer
+        .arg("plugin")
+        .arg("--registry")
+        .arg(root.join("plugins"))
+        .arg("install")
+        .arg(&manifest_path)
+        .env_clear()
+        .current_dir(&root);
+    #[cfg(windows)]
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        installer.env("SystemRoot", system_root);
+    }
+    let installed = installer.output().expect("install static MCP fixture");
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    std::fs::copy(
+        root.join("plugins/plugin-review-checklist.json"),
+        root.join("allowed/plugin-review-checklist.json"),
+    )
+    .unwrap();
+
+    let config_path = root.join("fixture.jsonc");
+    let mut config: Value = serde_json::from_str(&config_json()).unwrap();
+    config["permissions"] = json!({
+        "default_allow": false,
+        "allow_read": ["allowed"],
+        "allow_shell": false,
+        "allow_network": false,
+    });
+    std::fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_dotrm"));
+    command
+        .args([
+            "--stdio",
+            "--no-tunnel",
+            "--no-http",
+            "--no-default-allow",
+            "--deny-shell",
+            "--deny-network",
+        ])
+        .env_clear()
+        .env("DOTLINK_CONFIG_FILE", &config_path)
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .current_dir(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", system_root);
+    }
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut child = command.spawn().expect("start offline dotrm stdio fixture");
+        let mut stdin = child.stdin.take().expect("MCP stdin");
+        let mut stdout =
+            tokio::io::BufReader::new(child.stdout.take().expect("MCP stdout").take(STDOUT_BUDGET));
+
+        let mut initialize = initialize_request(41);
+        initialize["params"]["clientInfo"]["name"] = json!("offline-mock-agent");
+        send(&mut stdin, &initialize).await;
+        let initialized = response(&mut stdout).await;
+        assert_eq!(initialized["id"], 41, "{initialized}");
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "dotrm");
+        send(
+            &mut stdin,
+            &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        )
+        .await;
+        send(
+            &mut stdin,
+            &json!({"jsonrpc":"2.0","id":42,"method":"tools/list"}),
+        )
+        .await;
+        let listed = response(&mut stdout).await;
+        assert_eq!(listed["id"], 42, "{listed}");
+        let tools = listed["result"]["tools"].as_array().expect("MCP inventory");
+        assert!(tools.iter().any(|tool| tool["name"] == "read"), "{listed}");
+        assert!(
+            tools
+                .iter()
+                .all(|tool| !matches!(tool["name"].as_str(), Some("bash" | "powershell" | "pwsh"))),
+            "disabled shell was advertised: {listed}"
+        );
+
+        for (id, path) in [
+            (17, "allowed/marker.txt"),
+            (29, "denied/marker.txt"),
+            (31, "allowed/plugin-review-checklist.json"),
+        ] {
+            send(
+                &mut stdin,
+                &call_request(id, "read", json!({"path":path,"numbered":false})),
+            )
+            .await;
+        }
+        // All calls are outstanding; replies may arrive in either order.
+        let mut replies = BTreeMap::new();
+        for _ in 0..3 {
+            let reply = response(&mut stdout).await;
+            let id = reply["id"].as_u64().expect("numeric MCP request ID");
+            assert!(matches!(id, 17 | 29 | 31), "unexpected response: {reply}");
+            assert!(replies.insert(id, reply).is_none(), "duplicate reply {id}");
+        }
+        let allowed = &replies[&17];
+        assert_ne!(allowed["result"]["isError"], true, "{allowed}");
+        assert_eq!(text_of(allowed), ALLOWED);
+        let denied = &replies[&29];
+        assert_eq!(denied["result"]["isError"], true, "{denied}");
+        assert!(!text_of(denied).is_empty(), "{denied}");
+        let plugin = &replies[&31];
+        assert_ne!(plugin["result"]["isError"], true, "{plugin}");
+        assert_eq!(
+            serde_json::from_str::<Value>(text_of(plugin)).unwrap(),
+            serde_json::from_str::<Value>(manifest).unwrap()
+        );
+
+        drop(stdin);
+        let mut trailing = String::new();
+        stdout
+            .read_to_string(&mut trailing)
+            .await
+            .expect("drain MCP stdout");
+        assert!(
+            stdout.get_ref().limit() > 0,
+            "MCP stdout exhausted its budget"
+        );
+        assert!(!trailing.contains(DENIED), "denied fixture contents leaked");
+        assert!(child.wait().await.expect("wait for dotrm").success());
+    })
+    .await
+    .expect("offline MCP fixture exceeded its deadline");
+}
+
 /// Independent dotlink processes share a workspace: their mutation locks must
 /// coordinate across processes, or every acknowledged edit but the last is
 /// silently overwritten.

@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "id": "handoff-note",
+  "description": "Project handoff note template",
+  "content": "Record the commit, checks run, open blockers, and the next safe step."
+}

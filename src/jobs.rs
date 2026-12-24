@@ -8183,15 +8183,18 @@ mod tests {
     }
 
     #[test]
-    fn unproven_cancel_or_timeout_preserves_reason_as_fail_incomplete() {
-        for (completion, reason) in [
+    fn unproven_cancel_or_timeout_preserves_reason_as_unknown_incomplete() {
+        let manager = JobManager::new(Duration::from_secs(60)).unwrap();
+        for (completion, reason, observed_status) in [
             (
                 JobCompletion::cancelled(StreamSummary::default(), StreamSummary::default()),
                 SharedProcessStopReason::Cancelled,
+                "cancelled",
             ),
             (
                 JobCompletion::timed_out(StreamSummary::default(), StreamSummary::default()),
                 SharedProcessStopReason::Timeout,
+                "timed_out",
             ),
         ] {
             let completion = completion.with_process_facts(
@@ -8204,8 +8207,23 @@ mod tests {
                 terminal.stop,
                 Some(SharedProcessStopRecord::unknown(reason))
             );
-            assert_eq!(terminal.status().primary, SharedPrimary::Fail);
+            assert_eq!(terminal.status().primary, SharedPrimary::Unknown);
             assert!(terminal.status().incomplete);
+
+            let job = manager.create_for_test(30).unwrap();
+            let writers = claim_shared_shell_writers(&manager, &job);
+            job.mark_launched().unwrap();
+            manager.expose_compatibility(&job.id).unwrap();
+            writers.stdout.finish().unwrap();
+            writers.stderr.finish().unwrap();
+            manager.finish(&job.id, completion);
+
+            let status: serde_json::Value =
+                serde_json::from_str(&manager.status(&job.id).unwrap()).unwrap();
+            assert_eq!(status["status"], "unknown");
+            assert_eq!(status["observed_status"], observed_status);
+            assert_eq!(status["success"], false);
+            assert!(status.get("stopped_by").is_none());
         }
     }
 

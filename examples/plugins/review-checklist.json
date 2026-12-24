@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "id": "review-checklist",
+  "description": "Read-only code review checklist",
+  "content": "State the observed behavior, the risk, and a test that would catch it."
+}

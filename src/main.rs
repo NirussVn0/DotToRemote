@@ -12,6 +12,7 @@ mod limits;
 mod logging;
 mod mcp;
 mod oauth;
+mod plugins;
 mod private_state;
 mod recovery;
 mod remote_start;
@@ -22,6 +23,7 @@ mod setup;
 mod shutdown;
 mod supervisor;
 mod transports;
+mod tui;
 #[cfg(windows)]
 mod windows_fs;
 #[cfg(windows)]
@@ -38,7 +40,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{
-    ArgAction, ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand,
+    ArgAction, ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
     builder::styling::{AnsiColor, Styles},
 };
 use tokio_util::sync::CancellationToken;
@@ -502,6 +504,20 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Open the offline, read-only terminal dashboard.
+    Tui {
+        /// Disable dashboard colors; focus is still indicated with a marker.
+        #[arg(long)]
+        no_color: bool,
+    },
+    /// Manage local declarative plugins without starting a runtime.
+    Plugin {
+        /// Dedicated local directory; the parent must already exist.
+        #[arg(long, value_name = "DIR")]
+        registry: PathBuf,
+        #[command(subcommand)]
+        command: plugins::Command,
+    },
     /// Manage persisted profiles, permissions, transports, and runtime defaults.
     #[command(
         subcommand_help_heading = "Profile commands",
@@ -647,6 +663,9 @@ enum ProfileCommand {
         /// Setting to disable.
         #[arg(value_enum, value_name = "SETTING")]
         setting: ProfileBool,
+        /// Emit versioned feedback for the saved profile, not a running process.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -954,11 +973,19 @@ fn dependency_trace_is_safe(target: &str) -> bool {
 fn main() -> ExitCode {
     // SAFETY: no other thread exists before the async runtime starts.
     let supervisor = unsafe { Supervisor::take_from_env() };
-    let result = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("failed to start the async runtime")
-        .and_then(|runtime| runtime.block_on(run_main(&supervisor)));
+    let args = parse_args();
+    let result = match &args.command {
+        Some(Command::Tui { no_color }) => {
+            let no_color = *no_color || args.color == Some(ColorMode::Never);
+            tui::run(OFFLINE_DOCTOR, no_color)
+        }
+        Some(Command::Plugin { registry, command }) => plugins::run(registry, command),
+        _ => tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .context("failed to start the async runtime")
+            .and_then(|runtime| runtime.block_on(run_main(&supervisor, args))),
+    };
     let Err(error) = result else {
         return ExitCode::SUCCESS;
     };
@@ -1040,8 +1067,7 @@ fn resolve_serialize(cli_enable: bool, cli_disable: bool, configured: bool) -> b
     }
 }
 
-async fn run_main(supervisor: &Supervisor) -> Result<()> {
-    let mut args = parse_args();
+async fn run_main(supervisor: &Supervisor, mut args: Args) -> Result<()> {
     if let Some(Command::Doctor { json }) = &args.command {
         return print_doctor(*json);
     }
@@ -1173,6 +1199,33 @@ async fn shutdown_job_session(jobs: &mut Option<jobs::JobManager>) -> Result<()>
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct DoctorReport {
+    version: &'static str,
+    target_os: &'static str,
+    target_arch: &'static str,
+    per_dot_identity: &'static str,
+    connectivity: &'static str,
+}
+
+const OFFLINE_DOCTOR: DoctorReport = DoctorReport {
+    version: env!("CARGO_PKG_VERSION"),
+    target_os: std::env::consts::OS,
+    target_arch: std::env::consts::ARCH,
+    per_dot_identity: "not_supported",
+    connectivity: "not_checked",
+};
+
+impl DoctorReport {
+    fn connectivity_label(self) -> String {
+        self.connectivity.replace('_', " ")
+    }
+
+    fn per_dot_identity_label(self) -> String {
+        self.per_dot_identity.replace('_', " ")
+    }
+}
+
 fn print_doctor(json: bool) -> Result<()> {
     use std::io::{self, Write};
 
@@ -1180,21 +1233,23 @@ fn print_doctor(json: bool) -> Result<()> {
     if json {
         let info = serde_json::json!({
             "schema_version": 1,
-            "version": env!("CARGO_PKG_VERSION"),
-            "target_os": std::env::consts::OS,
-            "target_arch": std::env::consts::ARCH,
-            "per_dot_identity": "not_supported",
-            "connectivity": "not_checked"
+            "version": OFFLINE_DOCTOR.version,
+            "target_os": OFFLINE_DOCTOR.target_os,
+            "target_arch": OFFLINE_DOCTOR.target_arch,
+            "per_dot_identity": OFFLINE_DOCTOR.per_dot_identity,
+            "connectivity": OFFLINE_DOCTOR.connectivity
         });
         serde_json::to_writer(&mut output, &info)?;
         writeln!(output)?;
     } else {
         writeln!(
             output,
-            "DotToRemote {} ({} / {})\nConnectivity: not checked\nPer-Dot identity in a shared runtime: not supported",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::OS,
-            std::env::consts::ARCH
+            "DotToRemote {} ({} / {})\nConnectivity: {}\nPer-Dot identity in a shared runtime: {}",
+            OFFLINE_DOCTOR.version,
+            OFFLINE_DOCTOR.target_os,
+            OFFLINE_DOCTOR.target_arch,
+            OFFLINE_DOCTOR.connectivity_label(),
+            OFFLINE_DOCTOR.per_dot_identity_label()
         )?;
     }
     Ok(())
@@ -1203,6 +1258,8 @@ fn print_doctor(json: bool) -> Result<()> {
 async fn run_command(command: &Command, color: bool) -> Result<()> {
     match command {
         Command::Doctor { json } => print_doctor(*json)?,
+        Command::Tui { no_color } => tui::run(OFFLINE_DOCTOR, *no_color)?,
+        Command::Plugin { registry, command } => plugins::run(registry, command)?,
         Command::Profile { command } => match command {
             ProfileCommand::List => {
                 let profiles = list_profiles()?;
@@ -1249,9 +1306,36 @@ async fn run_command(command: &Command, color: bool) -> Result<()> {
                 set_profile_bool(name, *setting, true)?;
                 println!("Profile {name:?} updated.");
             }
-            ProfileCommand::Disable { name, setting } => {
+            ProfileCommand::Disable {
+                name,
+                setting,
+                json,
+            } => {
+                let feedback_setting = (*json)
+                    .then(|| {
+                        setting
+                            .to_possible_value()
+                            .context("profile setting has no canonical CLI name")
+                    })
+                    .transpose()?;
                 set_profile_bool(name, *setting, false)?;
-                println!("Profile {name:?} updated.");
+                if let Some(setting) = feedback_setting {
+                    use std::io::{self, Write};
+
+                    let report = serde_json::json!({
+                        "schema_version": 1,
+                        "scope": "profile_config",
+                        "setting": setting.get_name(),
+                        "persisted_enabled": false,
+                        "runtime_applied": false,
+                        "next_step": "restart_with_same_profile_and_check_effective_policy"
+                    });
+                    let mut output = io::stdout().lock();
+                    serde_json::to_writer(&mut output, &report)?;
+                    writeln!(output)?;
+                } else {
+                    println!("Profile {name:?} updated.");
+                }
             }
         },
         Command::Oauth { command } => match command {

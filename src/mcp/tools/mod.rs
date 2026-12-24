@@ -151,7 +151,136 @@ pub(crate) fn human_duration(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_capped;
+    use super::{RequestProgress, await_with_request_progress, ok_text, resolve_capped};
+
+    #[tokio::test]
+    async fn rmcp_peer_sends_tokened_progress_before_fixture_response() {
+        use std::{sync::Mutex, time::Duration};
+
+        use rmcp::{
+            ErrorData, ServerHandler, ServiceExt,
+            model::{CallToolRequestParams, CallToolResponse, ServerCapabilities, ServerConfig},
+            service::{RequestContext, RoleServer},
+        };
+        use serde_json::{Value, json};
+        use tokio::{
+            io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines},
+            sync::oneshot,
+            time::timeout,
+        };
+
+        // A test-only handler keeps its result pending until the wire client has
+        // received progress. No LocalMachine, tool process, or listener is started.
+        struct Fixture(Mutex<Option<oneshot::Receiver<()>>>);
+
+        impl ServerHandler for Fixture {
+            fn get_info(&self) -> ServerConfig {
+                ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            }
+
+            async fn call_tool(
+                &self,
+                request: CallToolRequestParams,
+                context: RequestContext<RoleServer>,
+            ) -> Result<CallToolResponse, ErrorData> {
+                assert_eq!(request.name, "fixture_wait");
+                let released = self.0.lock().unwrap().take().expect("one tool call");
+                let progress = RequestProgress::for_request(
+                    &context,
+                    crate::logging::LogConfig::default(),
+                    "fixture_wait",
+                );
+                let result = await_with_request_progress(progress, None, async move {
+                    released.await.expect("client released fixture");
+                    ok_text("fixture-complete")
+                })
+                .await;
+                Ok(CallToolResponse::Complete(result))
+            }
+        }
+
+        async fn send(writer: &mut (impl AsyncWrite + Unpin), value: Value) {
+            let mut wire = serde_json::to_vec(&value).unwrap();
+            wire.push(b'\n');
+            writer.write_all(&wire).await.unwrap();
+        }
+
+        async fn receive(reader: &mut Lines<impl AsyncBufRead + Unpin>) -> Value {
+            let line = reader.next_line().await.unwrap().expect("server wire line");
+            serde_json::from_str(&line).unwrap()
+        }
+
+        timeout(Duration::from_secs(5), async {
+            let (release, released) = oneshot::channel();
+            let (server_io, client_io) = tokio::io::duplex(4096);
+            let server = tokio::spawn(async move {
+                let service = Fixture(Mutex::new(Some(released)))
+                    .serve(server_io)
+                    .await
+                    .expect("fixture initialized");
+                service.waiting().await.expect("fixture shut down");
+            });
+            let (reader, mut writer) = tokio::io::split(client_io);
+            let mut lines = BufReader::new(reader).lines();
+
+            send(
+                &mut writer,
+                json!({
+                    "jsonrpc":"2.0", "id":1, "method":"initialize",
+                    "params":{
+                        "protocolVersion":"2025-06-18", "capabilities":{},
+                        "clientInfo":{"name":"progress-fixture","version":"1"}
+                    }
+                }),
+            )
+            .await;
+            let initialized = receive(&mut lines).await;
+            assert_eq!(initialized["id"], 1, "{initialized}");
+            assert!(initialized["result"].is_object(), "{initialized}");
+            send(
+                &mut writer,
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            )
+            .await;
+
+            send(
+                &mut writer,
+                json!({
+                    "jsonrpc":"2.0","id":2,"method":"tools/call",
+                    "params":{"name":"fixture_wait","_meta":{"progressToken":"fixture-token"}}
+                }),
+            )
+            .await;
+            let first = receive(&mut lines).await;
+            let assert_progress = |message: &Value| {
+                assert_eq!(message["method"], "notifications/progress", "{message}");
+                assert_eq!(message["params"]["progressToken"], "fixture-token");
+                assert!(message["params"]["progress"].is_number(), "{message}");
+                assert!(message.get("id").is_none(), "{message}");
+                assert!(message.get("result").is_none(), "{message}");
+            };
+            assert_progress(&first);
+            release.send(()).expect("fixture is pending");
+
+            let reply = loop {
+                let message = receive(&mut lines).await;
+                if message.get("method").is_some() {
+                    assert_progress(&message);
+                } else {
+                    break message;
+                }
+            };
+            assert_eq!(reply["id"], 2, "{reply}");
+            assert_eq!(reply["result"]["content"][0]["text"], "fixture-complete");
+            assert!(reply.get("error").is_none(), "{reply}");
+
+            drop(lines);
+            drop(writer);
+            server.await.unwrap();
+        })
+        .await
+        .expect("in-memory progress and response complete in bounded time");
+    }
 
     #[tokio::test]
     async fn pending_progress_delivery_never_delays_or_outlives_ready_operation() {

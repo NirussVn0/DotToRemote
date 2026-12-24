@@ -5881,8 +5881,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let machine = sandbox_machine(&root, Vec::new());
+        let shell = PreparedExecutable::for_test(PathBuf::from("/bin/bash"));
+        let expected = shell.path().as_os_str();
         let command = machine
-            .bubblewrap_command(Path::new("/bin/bash"), &root, "true")
+            .shell_runtime()
+            .bubblewrap_command(&shell, &root, "true")
             .unwrap();
         let args = command.as_std().get_args().collect::<Vec<_>>();
         assert!(args.windows(5).any(|window| {
@@ -5890,8 +5893,16 @@ mod tests {
                 && window[1] == OsStr::new("0500")
                 && window[2] == OsStr::new("--ro-bind-data")
                 && window[3].to_string_lossy().parse::<i32>().is_ok()
-                && window[4] == OsStr::new("/bin/bash")
+                && window[4] == expected
         }));
+        assert!(args.ends_with(&[
+            OsStr::new("--"),
+            expected,
+            OsStr::new("--noprofile"),
+            OsStr::new("--norc"),
+            OsStr::new("-c"),
+            OsStr::new("true"),
+        ]));
     }
 
     #[cfg(target_os = "linux")]

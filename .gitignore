@@ -1,0 +1,27 @@
+# Local build/cache artifacts
+/target/
+/dist/
+__pycache__/
+*.pyc
+
+# Private coordination, at any depth
+[Pp][Ll][Aa][Nn].md
+[Tt][Aa][Ss][Kk].md
+[Nn][Hh][Aa][Tt]_[Kk][Yy].md
+[Nn][Hh][Aa][Tt]-[Kk][Yy].md
+/notes/
+/.internal/
+/private/
+logs/
+*.log
+
+# Local credentials, profiles, registry and temporary state
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jsonc.local
+/local-plugins/
+/local-state/

@@ -1,0 +1,17 @@
+{
+  "version": 12,
+  "transports": {
+    "stdio": true,
+    "http": false,
+    "openai": false,
+    "ngrok": false
+  },
+  "permissions": {
+    "default_allow": false,
+    "allow_read": ["./fixture"],
+    "allow_write": [],
+    "allow_rw": [],
+    "allow_shell": false,
+    "allow_network": false
+  }
+}

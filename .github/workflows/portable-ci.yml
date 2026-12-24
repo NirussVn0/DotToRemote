@@ -1,0 +1,120 @@
+name: Portable CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native checks (${{ matrix.host }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            host: x86_64-unknown-linux-gnu
+          - os: windows-2025
+            host: x86_64-pc-windows-msvc
+          - os: macos-15
+            host: aarch64-apple-darwin
+          - os: macos-15-intel
+            host: x86_64-apple-darwin
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify native Rust host
+        shell: bash
+        env:
+          EXPECTED_HOST: ${{ matrix.host }}
+        run: |
+          # rustup resolves the compiler and components from rust-toolchain.toml.
+          rustc -vV
+          rustc -vV | grep -Fx "host: $EXPECTED_HOST"
+          cargo --version
+
+      - name: Fetch pinned dependencies
+        run: cargo fetch --locked
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --offline --all-targets -- -D warnings
+
+      - name: Build release binary
+        run: cargo build --locked --offline --release --bin dotrm
+
+      # Use the fixtures and loopback endpoints in the ordinary suite. This
+      # intentionally does not opt in to Linux Bubblewrap runtime tests.
+      - name: Test
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/dotrm-config
+          XDG_STATE_HOME: ${{ runner.temp }}/dotrm-state
+          XDG_CACHE_HOME: ${{ runner.temp }}/dotrm-cache
+        run: cargo test --locked --offline --no-fail-fast
+
+      - name: Smoke test release binary (Unix)
+        if: runner.os != 'Windows'
+        run: ./target/release/dotrm --version
+
+      - name: Smoke test release binary (Windows)
+        if: runner.os == 'Windows'
+        run: .\target\release\dotrm.exe --version
+
+      - name: Smoke test dashboard keyboard and mouse (Linux PTY)
+        if: runner.os == 'Linux'
+        run: python3 scripts/test_tui_pty.py ./target/release/dotrm
+
+      - name: Verify installer in temporary prefix (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          sh -n install.sh
+          sh tests/install_sh.sh
+          prefix="$(mktemp -d)"
+          trap 'rm -rf "$prefix"' EXIT
+          ./install.sh --install-dir "$prefix" ./target/release/dotrm
+          "$prefix/dotrm" --version
+
+      - name: Verify installer in temporary prefix (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP ('dotrm-install-' + [Guid]::NewGuid().ToString('N'))
+          $artifact = Join-Path (Get-Location).Path 'target\release\dotrm.exe'
+          try {
+            $expected = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash
+            .\install.ps1 -Artifact $artifact -InstallDir $prefix -Sha256 $expected
+            .\install.ps1 -Artifact $artifact -InstallDir $prefix -Sha256 $expected
+            .\install.ps1 -Artifact $artifact -InstallDir $prefix -Sha256 $expected
+            $installed = Join-Path $prefix 'dotrm.exe'
+            & $installed --version
+            if ($LASTEXITCODE -ne 0) { throw 'Installed dotrm did not start' }
+            $previous = "$installed.previous"
+            if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $expected) {
+              throw 'Upgrade did not preserve the previous executable'
+            }
+            $invalid = Join-Path $prefix 'invalid.exe'
+            [IO.File]::WriteAllText($invalid, 'not an executable')
+            $rejected = $false
+            try { .\install.ps1 -Artifact $invalid -InstallDir $prefix } catch { $rejected = $true }
+            if (-not $rejected) { throw 'Installer accepted invalid artifact' }
+            if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne $expected) {
+              throw 'Rejected update changed the installed executable'
+            }
+          } finally {
+            if (Test-Path -LiteralPath $prefix) { Remove-Item -LiteralPath $prefix -Recurse -Force }
+          }
