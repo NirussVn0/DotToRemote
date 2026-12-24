@@ -1352,6 +1352,7 @@ mod tests {
     // canonicalize() supplies a Win32 verbatim path (\\?\...), not a model
     // path. Translate this trusted fixture only; never reinterpret user input.
     fn fixture_model_path(path: &Path) -> String {
+        assert!(path.is_absolute(), "fixture path must be absolute");
         let native = path.to_str().unwrap();
         #[cfg(windows)]
         {
@@ -1501,6 +1502,11 @@ mod tests {
             interactive: false,
         };
         assert!(shell_footprint(&machine, &invalid, &root).is_err());
+        let empty_string = GraphShellArgs {
+            writes: Some(vec![String::new()]),
+            ..invalid.clone()
+        };
+        assert!(shell_footprint(&machine, &empty_string, &root).is_err());
 
         let child = root.join("child");
         fs::create_dir(&child).unwrap();
