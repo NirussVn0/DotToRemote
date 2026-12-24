@@ -123,19 +123,114 @@ cmp "$installed" "$temp/backup prefix/dotrm" || fail 'backup failure damaged the
 [ -L "$temp/backup prefix/dotrm.previous" ] || fail 'installer replaced a backup symlink'
 [ ! -e "$temp/redirect/dotrm.previous" ] || fail 'installer wrote into a backup symlink target'
 
+# A controlled failure before the first (backup) rename must preserve both files.
+fake_move="$temp/failing mv"
+mkdir "$fake_move"
+cat > "$fake_move/mv" <<'EOF'
+#!/bin/sh
+set -eu
+printf '%s\n' 'fixture: mv failed before rename (23)' >&2
+exit 23
+EOF
+chmod +x "$fake_move/mv"
+if PATH="$fake_move:$PATH" run_installer 'explicit artifact'; then
+    fail 'installer accepted a failed backup rename'
+fi
+grep -q 'fixture: mv failed before rename (23)' "$temp/install.log" &&
+    grep -q 'rename failed while publishing .*dotrm.previous (mv exit 23)' "$temp/install.log" ||
+    { cat "$temp/install.log" >&2; fail 'failed backup rename not diagnosed'; }
+! grep -q 'Installed dotrm' "$temp/install.log" || fail 'failed rename reported success'
+cmp "$release/dotrm" "$installed" || fail 'failed rename damaged the installed binary'
+cmp "$upgrade" "$previous" || fail 'failed rename damaged the previous binary'
+
+# Model both possible outcomes of directory substitution independently of mv's
+# treatment of a directory operand on the host. Never run the artifact.
 fake_move="$temp/directory mv"
 mkdir "$fake_move"
 cat > "$fake_move/mv" <<'EOF'
 #!/bin/sh
+set -eu
 mkdir "$3"
-exec "$DOTRM_TEST_REAL_MV" "$@"
+case "$DOTRM_TEST_MOVE_MODE" in
+    error)
+        printf '%s\n' 'fixture: directory substitution, mv exit 23' >&2
+        exit 23
+        ;;
+    success)
+        cp "$2" "$3/${2##*/}"
+        rm "$2"
+        printf '%s\n' 'fixture: directory substitution, mv exit 0' >&2
+        ;;
+    *) exit 99 ;;
+esac
 EOF
 chmod +x "$fake_move/mv"
-real_mv=$(command -v mv)
-if DOTRM_TEST_REAL_MV="$real_mv" PATH="$fake_move:$PATH" run_installer --install-dir 'misplaced prefix' 'explicit artifact'; then
-    fail 'installer reported success when mv moved the artifact inside a directory'
+for mode in error success; do
+    if (
+        export DOTRM_TEST_MOVE_MODE="$mode"
+        export PATH="$fake_move:$PATH"
+        run_installer --install-dir "misplaced $mode" 'explicit artifact'
+    ); then
+        fail "installer reported success for substituted directory ($mode)"
+    fi
+    case "$mode" in
+        error)
+            grep -q 'fixture: directory substitution, mv exit 23' "$temp/install.log" &&
+                grep -q 'rename failed while publishing .* (mv exit 23)' "$temp/install.log" ||
+                { cat "$temp/install.log" >&2; fail 'failed misplacement not diagnosed'; }
+            [ ! -e "$temp/misplaced error/dotrm/dotrm" ] ||
+                fail 'failed misplacement unexpectedly published artifact'
+            ;;
+        success)
+            grep -q 'fixture: directory substitution, mv exit 0' "$temp/install.log" &&
+                grep -q 'did not produce a regular file' "$temp/install.log" ||
+                { cat "$temp/install.log" >&2; fail 'successful misplacement not diagnosed'; }
+            cmp "$upgrade" "$temp/misplaced success/dotrm/dotrm" ||
+                fail 'fixture did not simulate a successful misplacement'
+            ;;
+    esac
+    ! grep -q 'Installed dotrm' "$temp/install.log" || fail 'misplacement reported success'
+    [ -d "$temp/misplaced $mode/dotrm" ] || fail 'fixture did not substitute directory'
+done
+
+# Retain native mv integration. Its exact return status can vary by platform;
+# the installer must diagnose either failed rename OR successful misplacement.
+cat > "$fake_move/mv" <<'EOF'
+#!/bin/sh
+set -eu
+mkdir "$3"
+if "$DOTRM_TEST_REAL_MV" "$@"; then
+    printf '%s\n' 'fixture: native mv exit 0' >&2
+else
+    status=$?
+    printf 'fixture: native mv exit %s\n' "$status" >&2
+    exit "$status"
 fi
-grep -q 'did not produce a regular file' "$temp/install.log" || fail 'misplacement not diagnosed'
+EOF
+real_mv=$(command -v mv)
+case "$real_mv" in
+    /*) [ -f "$real_mv" ] && [ -x "$real_mv" ] || fail 'native mv is not executable' ;;
+    *) fail 'native mv did not resolve to an absolute executable' ;;
+esac
+if (
+    export DOTRM_TEST_REAL_MV="$real_mv"
+    export PATH="$fake_move:$PATH"
+    run_installer --install-dir 'misplaced native' 'explicit artifact'
+); then
+    fail 'installer reported success for native misplacement'
+fi
+if grep -q 'fixture: native mv exit 0' "$temp/install.log"; then
+    grep -q 'did not produce a regular file' "$temp/install.log" ||
+        { cat "$temp/install.log" >&2; fail 'native successful misplacement not diagnosed'; }
+    cmp "$upgrade" "$temp/misplaced native/dotrm/dotrm" ||
+        fail 'native fixture did not move into the substituted directory'
+else
+    ! grep -Eq 'fixture: native mv exit (126|127)$' "$temp/install.log" &&
+        grep -Eq 'fixture: native mv exit [1-9][0-9]*$' "$temp/install.log" &&
+        grep -q 'rename failed while publishing' "$temp/install.log" ||
+        { cat "$temp/install.log" >&2; fail 'native failed misplacement not diagnosed'; }
+fi
+! grep -q 'Installed dotrm' "$temp/install.log" || fail 'native misplacement reported success'
 [ -z "$(find "$temp" -name '.dotrm-install.*' -print)" ] || fail 'staging files were left behind'
 
 printf '%s\n' 'installer smoke tests passed'

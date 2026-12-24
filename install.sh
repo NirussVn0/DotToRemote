@@ -90,7 +90,7 @@ check_destination() {
 publish() {
     check_destination "$2"
     # Both paths are on the target volume; never copy over the live file.
-    mv -f "$1" "$2"
+    mv -f "$1" "$2" || die "rename failed while publishing $2 (mv exit $?)"
     [ ! -L "$install_dir" ] && [ ! -L "$2" ] && [ -f "$2" ] &&
         [ ! -e "$1" ] && [ ! -L "$1" ] ||
         die "rename did not produce a regular file at $2"
