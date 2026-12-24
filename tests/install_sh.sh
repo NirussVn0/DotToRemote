@@ -27,10 +27,18 @@ case "$(uname -s):$(uname -m)" in
     *) fail 'installer tests require a supported Linux or macOS host' ;;
 esac
 
-run_installer() (
+# Bash 3.2 in POSIX mode can retain assignments made before a function
+# invocation. Give each external installer process its own explicit PATH.
+fixture_path=$PATH
+run_installer_with_path() (
+    launch_path=$1
+    shift
     cd "$temp"
-    HOME="$home" "$release/install.sh" "$@" > "$temp/install.log" 2>&1
+    env HOME="$home" PATH="$launch_path" "$release/install.sh" "$@" > "$temp/install.log" 2>&1
 )
+run_installer() {
+    run_installer_with_path "$fixture_path" "$@"
+}
 
 installed="$home/.local/bin/dotrm"
 run_installer || { cat "$temp/install.log" >&2; fail 'adjacent artifact install failed'; }
@@ -95,13 +103,22 @@ fake_bin="$temp/failing cp"
 mkdir "$fake_bin"
 cat > "$fake_bin/cp" <<'EOF'
 #!/bin/sh
+set -eu
 printf 'partial copy\n' > "$2"
+printf '%s\n' 'fixture: cp failed after partial copy (23)' >&2
 exit 23
 EOF
 chmod +x "$fake_bin/cp"
-if PATH="$fake_bin:$PATH" run_installer 'explicit artifact'; then
+if run_installer_with_path "$fake_bin:$fixture_path" 'explicit artifact'; then
     fail 'installer did not report the staged copy failure'
+else
+    status=$?
 fi
+[ "$status" -eq 23 ] &&
+    grep -q 'fixture: cp failed after partial copy (23)' "$temp/install.log" ||
+    { cat "$temp/install.log" >&2; fail 'staged copy fixture did not execute as intended'; }
+! grep -q 'Installed dotrm' "$temp/install.log" || fail 'failed copy reported success'
+[ "$PATH" = "$fixture_path" ] || fail 'fault-injection PATH leaked into test runner'
 cmp "$release/dotrm" "$installed" || fail 'failed copy damaged the installed binary'
 cmp "$upgrade" "$previous" || fail 'failed copy damaged the previous binary'
 
@@ -110,6 +127,8 @@ ln -s "$temp/redirect" "$temp/link prefix/dotrm"
 if run_installer --install-dir 'link prefix' 'explicit artifact'; then
     fail 'installer accepted a symlink destination'
 fi
+grep -q 'destination is not a regular file: .*link prefix/dotrm$' "$temp/install.log" ||
+    { cat "$temp/install.log" >&2; fail 'symlink destination not diagnosed'; }
 [ -L "$temp/link prefix/dotrm" ] || fail 'installer replaced the symlink'
 [ ! -e "$temp/redirect/dotrm" ] || fail 'installer wrote into a symlink target'
 
@@ -119,6 +138,8 @@ ln -s "$temp/redirect" "$temp/backup prefix/dotrm.previous"
 if run_installer --install-dir 'backup prefix' 'explicit artifact'; then
     fail 'installer accepted a symlink backup destination'
 fi
+grep -q 'destination is not a regular file: .*backup prefix/dotrm.previous$' "$temp/install.log" ||
+    { cat "$temp/install.log" >&2; fail 'symlink backup not diagnosed'; }
 cmp "$installed" "$temp/backup prefix/dotrm" || fail 'backup failure damaged the installed binary'
 [ -L "$temp/backup prefix/dotrm.previous" ] || fail 'installer replaced a backup symlink'
 [ ! -e "$temp/redirect/dotrm.previous" ] || fail 'installer wrote into a backup symlink target'
@@ -133,10 +154,13 @@ printf '%s\n' 'fixture: mv failed before rename (23)' >&2
 exit 23
 EOF
 chmod +x "$fake_move/mv"
-if PATH="$fake_move:$PATH" run_installer 'explicit artifact'; then
+if run_installer_with_path "$fake_move:$fixture_path" 'explicit artifact'; then
     fail 'installer accepted a failed backup rename'
+else
+    status=$?
 fi
-grep -q 'fixture: mv failed before rename (23)' "$temp/install.log" &&
+[ "$status" -eq 1 ] &&
+    grep -q 'fixture: mv failed before rename (23)' "$temp/install.log" &&
     grep -q 'rename failed while publishing .*dotrm.previous (mv exit 23)' "$temp/install.log" ||
     { cat "$temp/install.log" >&2; fail 'failed backup rename not diagnosed'; }
 ! grep -q 'Installed dotrm' "$temp/install.log" || fail 'failed rename reported success'
@@ -168,11 +192,14 @@ chmod +x "$fake_move/mv"
 for mode in error success; do
     if (
         export DOTRM_TEST_MOVE_MODE="$mode"
-        export PATH="$fake_move:$PATH"
-        run_installer --install-dir "misplaced $mode" 'explicit artifact'
+        run_installer_with_path "$fake_move:$fixture_path" --install-dir "misplaced $mode" 'explicit artifact'
     ); then
         fail "installer reported success for substituted directory ($mode)"
+    else
+        status=$?
     fi
+    [ "$status" -eq 1 ] ||
+        { cat "$temp/install.log" >&2; fail "unexpected installer exit for substituted directory ($mode): $status"; }
     case "$mode" in
         error)
             grep -q 'fixture: directory substitution, mv exit 23' "$temp/install.log" &&
@@ -214,11 +241,14 @@ case "$real_mv" in
 esac
 if (
     export DOTRM_TEST_REAL_MV="$real_mv"
-    export PATH="$fake_move:$PATH"
-    run_installer --install-dir 'misplaced native' 'explicit artifact'
+    run_installer_with_path "$fake_move:$fixture_path" --install-dir 'misplaced native' 'explicit artifact'
 ); then
     fail 'installer reported success for native misplacement'
+else
+    status=$?
 fi
+[ "$status" -eq 1 ] ||
+    { cat "$temp/install.log" >&2; fail "unexpected installer exit for native misplacement: $status"; }
 if grep -q 'fixture: native mv exit 0' "$temp/install.log"; then
     grep -q 'did not produce a regular file' "$temp/install.log" ||
         { cat "$temp/install.log" >&2; fail 'native successful misplacement not diagnosed'; }
@@ -231,6 +261,7 @@ else
         { cat "$temp/install.log" >&2; fail 'native failed misplacement not diagnosed'; }
 fi
 ! grep -q 'Installed dotrm' "$temp/install.log" || fail 'native misplacement reported success'
+[ "$PATH" = "$fixture_path" ] || fail 'fault-injection PATH leaked into test runner'
 [ -z "$(find "$temp" -name '.dotrm-install.*' -print)" ] || fail 'staging files were left behind'
 
 printf '%s\n' 'installer smoke tests passed'
