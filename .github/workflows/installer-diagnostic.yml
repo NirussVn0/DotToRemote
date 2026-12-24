@@ -1,0 +1,39 @@
+name: Installer diagnostic (not release gate)
+on:
+  push:
+    branches: ['tick/dottoremote-installer-trace']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Trace exact shell fixture
+        shell: bash
+        run: |
+          set +e
+          /bin/sh -x tests/install_sh.sh
+          status=$?
+          echo "Original trace status: $status"
+          cp tests/install_sh.sh tests/install_trace.sh
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('tests/install_trace.sh')
+          s=p.read_text()
+          a='    HOME="$home" "$release/install.sh" "$@" > "$temp/install.log" 2>&1'
+          b='''    printf 'trace fixture mv=%s cp=%s\\n' "$(command -v mv)" "$(command -v cp)" >&2
+              HOME="$home" /bin/sh -x "$release/install.sh" "$@" > "$temp/install.log" 2>&1
+              status=$?
+              printf 'trace installer exit=%s\\n' "$status" >&2
+              if [ "$status" -ne 0 ]; then cat "$temp/install.log" >&2; fi
+              exit "$status"'''
+          assert a in s
+          p.write_text(s.replace(a,b))
+          PY
+          /bin/sh -x tests/install_trace.sh
+          echo "Instrumented trace status: $?"
+          exit "$status"
