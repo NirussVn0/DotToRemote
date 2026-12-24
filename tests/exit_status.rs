@@ -191,23 +191,95 @@ fn v12_rejects_misspelled_nested_oauth_authority() {
 #[test]
 fn permission_environment_changes_tool_inspection_without_credentials() {
     let home = tempfile::tempdir().unwrap();
-    let config =
-        r#"{"version":12,"transports":{"openai":false},"permissions":{"default_allow":true}}"#;
-    let baseline = dotlink(home.path(), config)
-        .arg("--list-tools")
-        .env_remove("DOTLINK_ALLOW_SHELL")
-        .output()
-        .unwrap();
-    assert!(baseline.status.success(), "{baseline:?}");
-    assert!(!String::from_utf8_lossy(&baseline.stdout).contains("• bash"));
+    let config = r#"{"version":12,"transports":{"openai":false,"stdio":false,"http":false,"ngrok":false},"permissions":{"default_allow":true}}"#;
 
-    let env = dotlink(home.path(), config)
-        .arg("--list-tools")
+    // Inspection is a one-shot local command. In particular, the explicit
+    // unrestricted case below must never start a transport or inherit the
+    // developer's permission settings or credentials.
+    let command = || {
+        let mut command = dotlink(home.path(), config);
+        command
+            .env_clear()
+            .env("DOTLINK_CONFIG_FILE", home.path().join("profile.jsonc"))
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("LOCALAPPDATA", home.path().join("localappdata"))
+            .env("APPDATA", home.path().join("appdata"))
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .args(["--list-tools", "--color", "never"]);
+        // Preserve only platform process discovery/runtime basics.
+        for name in ["PATH", "SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        command
+    };
+
+    fn shell_rows(stdout: &[u8]) -> Vec<&str> {
+        std::str::from_utf8(stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("• ")?.split_whitespace().next())
+            .filter(|name| matches!(*name, "bash" | "pwsh" | "powershell"))
+            .collect()
+    }
+
+    let baseline = command().output().unwrap();
+    assert!(baseline.status.success(), "{baseline:?}");
+    assert!(shell_rows(&baseline.stdout).is_empty(), "{baseline:?}");
+
+    let env = command().env("DOTLINK_ALLOW_SHELL", "1").output().unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        assert!(env.status.success(), "{env:?}");
+        assert_eq!(shell_rows(&env.stdout), ["bash"], "{env:?}");
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Shell permission alone requests the sandbox, which this OS cannot
+        // provide. Fail closed; this is not an inspection transport failure.
+        assert_eq!(env.status.code(), Some(1), "{env:?}");
+        assert!(env.stdout.is_empty(), "{env:?}");
+        assert!(
+            String::from_utf8_lossy(&env.stderr)
+                .contains("sandboxed shell execution is unavailable on this OS"),
+            "{env:?}"
+        );
+
+        let explicit = command()
+            .arg("--unrestricted")
+            .env("DOTLINK_ALLOW_SHELL", "1")
+            .output()
+            .unwrap();
+        assert!(explicit.status.success(), "{explicit:?}");
+        let shell = shell_rows(&explicit.stdout);
+        #[cfg(windows)]
+        assert!(
+            matches!(shell.as_slice(), ["pwsh"] | ["powershell"]),
+            "{explicit:?}"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(shell, ["bash"], "{explicit:?}");
+    }
+
+    // An explicit deny must still override an environment allowance.
+    let denied = command()
+        .arg("--deny-shell")
         .env("DOTLINK_ALLOW_SHELL", "1")
         .output()
         .unwrap();
-    assert!(env.status.success(), "{env:?}");
-    assert!(String::from_utf8_lossy(&env.stdout).contains("• bash"));
+    assert!(denied.status.success(), "{denied:?}");
+    assert!(shell_rows(&denied.stdout).is_empty(), "{denied:?}");
+
+    assert!(!home.path().join("state").exists());
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("profile.jsonc")).unwrap(),
+        config
+    );
 }
 
 #[test]
