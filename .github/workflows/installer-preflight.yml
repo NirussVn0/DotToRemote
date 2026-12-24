@@ -1,0 +1,27 @@
+name: Native macOS installer fixture (preflight)
+on:
+  push:
+    branches: ['tick/dottoremote-5afdf2b-shell-ci']
+permissions:
+  contents: read
+jobs:
+  shell:
+    name: Installer fixture (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native shell fixture
+        shell: bash
+        run: |
+          uname -sm
+          /bin/sh --version
+          /bin/sh -n install.sh
+          /bin/sh -n tests/install_sh.sh
+          /bin/sh tests/install_sh.sh
