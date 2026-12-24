@@ -146,4 +146,4 @@ Report host, OS, exact commit, toolchain and actual p50/p95/RSS/CPU; compare lik
 
 See [CLI](docs/cli.md), [Architecture](docs/architecture.md), [Security](SECURITY.md), and [Contributing](CONTRIBUTING.md). The [CI workflow](.github/workflows/portable-ci.yml) defines Linux x64, Windows x64, macOS Intel and macOS Apple Silicon checks; defining a job is not a successful native run. Consult the actual workflow run for the commit you're testing. Linux fixture tests and PTY checks are evidence for the tested local paths; live Dot, CUA/browser, actual tunnels, Bubblewrap opt-in, and native Windows/macOS acceptance remain separate gates. The CI badge reports the workflow, not field compatibility.
 
-Licensed under [Apache 2.0](LICENSE).
+Licensed under [Apache 2.0](LICENSE). The narrowly patched [vendored AW Unix filesystem backend](vendor/aw-tools-fs-unix/UPSTREAM.md) retains its original [MIT license](vendor/aw-tools-fs-unix/LICENSE).

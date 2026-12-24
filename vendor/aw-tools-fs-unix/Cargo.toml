@@ -1,0 +1,20 @@
+[package]
+name = "aw-tools-fs-unix"
+version = "0.15.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+license = "MIT"
+description = "Reusable descriptor-rooted Unix filesystem backend for aw-tools"
+
+[dependencies]
+aw-tools = { git = "https://github.com/abird-ai/aw", rev = "20a63a4d4547cc20b2a154787823125b82f5e385", version = "=0.15.0", default-features = false, features = ["rw"] }
+libc = "0.2.189"
+sha2 = "0.10.9"
+getrandom = "0.3.4"
+
+[dev-dependencies]
+serde_json = "=1.0.145"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

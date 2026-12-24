@@ -16,7 +16,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+#[cfg(any(target_os = "linux", test))]
+use anyhow::anyhow;
+#[cfg(target_os = "linux")]
+use anyhow::bail;
+use anyhow::{Context, Result};
 #[cfg(any(target_os = "macos", test))]
 use std::path::Component;
 
@@ -267,6 +271,7 @@ impl SecureFs {
         Ok((identities(&self.read)?, identities(&self.write)?))
     }
 
+    #[cfg(any(target_os = "linux", test))]
     fn root<'a, 'b>(&'a self, target: &'b Path, write: bool) -> Result<(&'a Root, &'b Path)> {
         let roots = if write { &self.write } else { &self.read };
         roots
@@ -281,6 +286,7 @@ impl SecureFs {
             })
     }
 
+    #[cfg(any(target_os = "linux", test))]
     fn open(&self, path: &Path, write: bool, flags: i32, mode: u32) -> Result<File> {
         let (root, relative) = self.root(path, write)?;
         let relative = if relative.as_os_str().is_empty() {
@@ -293,6 +299,7 @@ impl SecureFs {
         Ok(File::from(fd))
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub fn open_directory(&self, path: &Path) -> Result<File> {
         self.open(path, false, libc::O_RDONLY | libc::O_DIRECTORY, 0)
     }

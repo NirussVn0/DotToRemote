@@ -62,6 +62,11 @@ aw-tools-fs-unix = { git = "https://github.com/abird-ai/aw", rev = "20a63a4d4547
 aw-tools-fs-win = { git = "https://github.com/abird-ai/aw", rev = "20a63a4d4547cc20b2a154787823125b82f5e385" }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 
+# Local minimal compatibility patch of the exact reviewed upstream revision.
+# Keep every other AW crate at its existing Git pin. See vendor/aw-tools-fs-unix/UPSTREAM.md.
+[patch."https://github.com/abird-ai/aw"]
+aw-tools-fs-unix = { path = "vendor/aw-tools-fs-unix" }
+
 [dev-dependencies]
 tower = "0.5"
 
