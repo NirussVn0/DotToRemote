@@ -715,7 +715,8 @@ async fn execute_claimed(
                 };
             }
             _ => {
-                let _guard = runtime.operation_gate.write().await;
+                // The shell branch consumes runtime while still holding this gate.
+                let _guard = runtime.operation_gate.clone().write_owned().await;
                 return match node {
                     PreparedNode::Native(native) => {
                         execute_native(manager, id, coordinate, claimed_sequence, *native, job)
