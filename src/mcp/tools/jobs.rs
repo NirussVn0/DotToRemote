@@ -1411,6 +1411,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn process_tail_with_ceiling(
         machine: &LocalMachine,
         id: &str,

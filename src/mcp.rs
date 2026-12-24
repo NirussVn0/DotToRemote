@@ -3014,6 +3014,43 @@ mod tests {
         assert!(!unrestricted.can_read(Path::new("c:/workspace/résumé/file")));
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_write_deny_guards_not_yet_existing_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let protected = root.join("Protected");
+        let allowed = root.join("Protected-sibling");
+        std::fs::create_dir(&protected).unwrap();
+        std::fs::create_dir(&allowed).unwrap();
+        let policy = AccessPolicy::from_spec(AccessSpec {
+            base_dir: root.clone(),
+            read_roots: vec![root.clone()],
+            write_roots: vec![root],
+            deny_read_roots: Vec::new(),
+            deny_write_roots: vec![protected.clone()],
+            unrestricted_fs: false,
+        })
+        .unwrap();
+
+        let error = policy
+            .resolve_for_create("pROTECTED/future.txt", AccessNeed::Write)
+            .await
+            .expect_err("the protected scope includes names not created yet");
+        assert!(
+            error
+                .to_string()
+                .contains("write access is denied by policy")
+        );
+        let target = policy
+            .resolve_for_create("Protected-sibling/future.txt", AccessNeed::Write)
+            .await
+            .unwrap();
+        assert_eq!(target, allowed.join("future.txt"));
+        assert!(!target.exists());
+        assert!(!protected.join("future.txt").exists());
+    }
+
     #[test]
     fn read_and_write_denies_are_independent() {
         let temp = tempfile::tempdir().unwrap();

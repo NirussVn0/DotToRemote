@@ -3591,7 +3591,7 @@ impl JobManager {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn process_input_ready_for_test(&self, id: &str, node: Option<usize>) -> bool {
         let state = self.inner.state.lock().expect("job manager lock");
         let Some(entry) = state.jobs.get(id) else {
@@ -3605,7 +3605,7 @@ impl JobManager {
         entry.process_inputs.contains_key(&coordinate)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_shell_guard_generation_for_test(
         &self,
         id: &str,
