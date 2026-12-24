@@ -1,0 +1,22 @@
+[package]
+name = "aw-tools-fs-win"
+version = "0.15.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+license = "MIT"
+description = "Reusable handle-pinned Windows filesystem backend for aw-tools"
+
+[dependencies]
+aw-tools = { git = "https://github.com/abird-ai/aw", rev = "20a63a4d4547cc20b2a154787823125b82f5e385", version = "=0.15.0", default-features = false, features = ["rw"] }
+sha2 = "0.10.9"
+getrandom = "0.3.4"
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation", "Win32_Globalization", "Win32_Security",
+  "Win32_Security_Authorization", "Win32_System_Memory",
+  "Win32_System_Threading", "Win32_System_JobObjects",
+  "Win32_Storage_FileSystem"
+] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
