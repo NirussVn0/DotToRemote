@@ -3,7 +3,7 @@ name: Portable CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'tick/dottoremote-65d9fd3-ci']
   workflow_dispatch:
 
 permissions:
