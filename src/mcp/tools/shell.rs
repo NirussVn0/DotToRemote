@@ -1613,6 +1613,13 @@ pub(crate) struct ShellRuntime {
     config: RuntimeConfig,
     launchers: crate::mcp::PreparedLaunchers,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg_attr(
+        target_os = "macos",
+        expect(
+            dead_code,
+            reason = "keeps prepared authority handles pinned for the shell lifetime"
+        )
+    )]
     secure_fs: Arc<crate::secure_fs::SecureFs>,
 }
 

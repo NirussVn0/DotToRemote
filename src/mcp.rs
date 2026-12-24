@@ -183,6 +183,13 @@ struct AccessPolicy {
 struct RuntimeConfig {
     access: AccessPolicy,
     cache_mounts: Vec<PreparedCacheMount>,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "only the Linux sandbox materializes cache environment"
+        )
+    )]
     shell_env: Vec<(String, String)>,
     #[cfg(target_os = "linux")]
     host_shell: crate::host_services::HostShell,
@@ -580,6 +587,13 @@ pub struct ToolSpec {
     /// Pure reads that may overlap each other without an operation gate. Read
     /// only on platforms that still serialize mutation.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(
+            dead_code,
+            reason = "retained in the shared catalog for the Windows operation gate"
+        )
+    )]
     pub concurrent_read: bool,
 }
 
@@ -755,6 +769,7 @@ fn contains_parent_component(path: &Path) -> bool {
         .any(|component| component == Component::ParentDir)
 }
 
+#[cfg(target_os = "linux")]
 fn path_depth(path: &Path) -> usize {
     path.components().count()
 }
@@ -1009,14 +1024,17 @@ impl AccessPolicy {
         self.unrestricted_fs || self.read_roots.iter().any(|root| path.starts_with(root))
     }
 
+    #[cfg(any(test, target_os = "linux"))]
     fn grant_write(&self, path: &Path) -> bool {
         self.unrestricted_fs || self.write_roots.iter().any(|root| path.starts_with(root))
     }
 
+    #[cfg(any(test, target_os = "linux"))]
     fn can_read(&self, path: &Path) -> bool {
         !self.denied_read(path) && self.grant_read(path)
     }
 
+    #[cfg(any(test, target_os = "linux"))]
     fn can_write(&self, path: &Path) -> bool {
         !self.denied_write(path) && self.grant_write(path)
     }
@@ -1121,6 +1139,7 @@ impl AccessPolicy {
         value.replace(std::path::MAIN_SEPARATOR, "/")
     }
 
+    #[cfg(target_os = "linux")]
     fn sandbox_mounts(&self) -> Vec<(PathBuf, bool)> {
         if self.unrestricted_fs {
             return vec![(PathBuf::from("/"), true)];
