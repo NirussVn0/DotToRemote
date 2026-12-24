@@ -66,6 +66,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 # Keep every other AW crate at its existing Git pin. See vendor/aw-tools-fs-unix/UPSTREAM.md.
 [patch."https://github.com/abird-ai/aw"]
 aw-tools-fs-unix = { path = "vendor/aw-tools-fs-unix" }
+aw-tools-fs-win = { path = "vendor/aw-tools-fs-win" }
 
 [dev-dependencies]
 tower = "0.5"

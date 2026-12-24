@@ -203,7 +203,6 @@ dependencies = [
 [[package]]
 name = "aw-tools-fs-win"
 version = "0.15.0"
-source = "git+https://github.com/abird-ai/aw?rev=20a63a4d4547cc20b2a154787823125b82f5e385#20a63a4d4547cc20b2a154787823125b82f5e385"
 dependencies = [
  "aw-tools",
  "getrandom 0.3.4",
