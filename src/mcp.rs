@@ -820,9 +820,7 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
 fn matches_deny(path: &Path, guard: &Path) -> bool {
     #[cfg(windows)]
     {
-        // has_*_capability uses "/" as an inventory sentinel for unrestricted
-        // access. It is not an actual Windows candidate path.
-        path != Path::new("/") && crate::windows_fs::denied_path(path, guard)
+        crate::windows_fs::denied_path(path, guard)
     }
     #[cfg(unix)]
     {
@@ -1165,20 +1163,26 @@ impl AccessPolicy {
         mounts
     }
 
+    fn has_unrestricted_capability(&self, denied: impl FnOnce(&Path) -> bool) -> bool {
+        // A Unix root deny suppresses the corresponding unrestricted
+        // inventory. Windows has no slash-root spanning all drive/share
+        // namespaces; actual paths are still checked against every deny.
+        self.unrestricted_fs && (cfg!(windows) || !denied(Path::new("/")))
+    }
+
     fn has_read_capability(&self) -> bool {
-        self.unrestricted_fs && !self.denied_read(Path::new("/"))
+        self.has_unrestricted_capability(|root| self.denied_read(root))
             || self.read_roots.iter().any(|root| !self.denied_read(root))
     }
 
     fn has_write_capability(&self) -> bool {
-        self.unrestricted_fs && !self.denied_write(Path::new("/"))
+        self.has_unrestricted_capability(|root| self.denied_write(root))
             || self.write_roots.iter().any(|root| !self.denied_write(root))
     }
 
     fn has_read_write_capability(&self) -> bool {
-        if self.unrestricted_fs
-            && !self.denied_read(Path::new("/"))
-            && !self.denied_write(Path::new("/"))
+        if self
+            .has_unrestricted_capability(|root| self.denied_read(root) || self.denied_write(root))
         {
             return true;
         }
@@ -2995,7 +2999,10 @@ mod tests {
         assert!(!policy.denied_read(Path::new("c:/workspace/résumé-backup")));
         assert!(!policy.denied_write(Path::new("c:/workspace/résumé/child")));
 
-        // The synthetic unrestricted inventory sentinel is not a DOS path.
+        // An ambiguous root-relative candidate is still denied, but Windows
+        // inventory is not modeled as a synthetic root shared by all drives.
+        assert!(policy.denied_read(Path::new("/")));
+        assert!(policy.denied_write(Path::new("/")));
         let mut unrestricted = policy;
         unrestricted.unrestricted_fs = true;
         unrestricted.read_roots.clear();
