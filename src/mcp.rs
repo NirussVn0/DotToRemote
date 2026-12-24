@@ -10,7 +10,7 @@ pub(crate) use aw_tools::mutation::{MAX_EDIT_FILES, MAX_EDIT_OPS};
 pub(crate) use tools::human_duration;
 #[cfg(test)]
 pub(crate) use tools::shared_native::receipt_profile as shared_receipt_profile;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use tools::shell::ShellArgs;
 #[cfg(test)]
 pub(crate) use tools::test_support::test_machine;
@@ -52,6 +52,8 @@ use tokio::{fs, sync::RwLock};
 use uuid::Uuid;
 
 use crate::logging::{LogConfig, LogOutcome};
+#[cfg(windows)]
+use crate::windows_fs::paths_overlap;
 
 #[cfg(target_os = "linux")]
 use std::collections::BTreeMap;
@@ -2907,6 +2909,40 @@ mod tests {
 
         assert!(!policy.can_read(&denied));
         assert!(!policy.can_write(&denied));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_deny_overlap_matches_normalized_components() {
+        let root = PathBuf::from(r"\\?\C:\Workspace");
+        let policy = AccessPolicy::from_spec(AccessSpec {
+            base_dir: root.clone(),
+            read_roots: vec![root.clone()],
+            write_roots: vec![root.clone()],
+            deny_read_roots: vec![root.join("Résumé")],
+            deny_write_roots: vec![root.join("Inventory")],
+            unrestricted_fs: false,
+        })
+        .unwrap();
+
+        // Guard a descendant, the exact directory, and a containing mount.
+        assert!(policy.overlaps_deny_read(Path::new("c:/WORKSPACE/./RÉSUMÉ/child")));
+        assert!(policy.overlaps_deny_read(Path::new(r"C:\workspace\other\..\Résumé")));
+        assert!(policy.overlaps_deny_read(Path::new(r"c:\workspace")));
+        assert!(policy.overlaps_deny_write(Path::new("C:/workspace/INVENTORY./child")));
+        assert!(!policy.overlaps_deny_read(Path::new("c:/workspace/résumé-backup")));
+        assert!(!policy.overlaps_deny_write(Path::new("c:/workspace/résumé/child")));
+        assert!(!policy.overlaps_deny_read(Path::new("D:/workspace/résumé")));
+        assert!(paths_overlap(
+            Path::new(r"\\?\UNC\server\share\Protected"),
+            Path::new("//SERVER/SHARE/protected/item"),
+        ));
+        assert!(!paths_overlap(
+            Path::new(r"\\server\share\Protected"),
+            Path::new("//SERVER/SHARE-other/protected/item"),
+        ));
+        // A deny check must not treat an ambiguous drive-relative path as safe.
+        assert!(policy.overlaps_deny_read(Path::new(r"C:résumé")));
     }
 
     #[test]

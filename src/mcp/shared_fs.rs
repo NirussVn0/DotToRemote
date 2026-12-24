@@ -322,8 +322,11 @@ pub(crate) fn authority_value(set: &SharedCapabilitySet) -> Result<serde_json::V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::mcp::guard_identities;
-    use aw_tools::filesystem::{backend::ExplicitPathBackend as _, operations, walk::Backend as _};
+    #[cfg(unix)]
+    use aw_tools::filesystem::backend::ExplicitPathBackend as _;
+    use aw_tools::filesystem::{operations, walk::Backend as _};
 
     #[test]
     fn prepared_capability_reuses_authorized_roots_and_excludes_policy_holes() {

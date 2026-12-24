@@ -704,7 +704,7 @@ async fn execute_claimed(
     #[cfg(windows)]
     if !runtime.serialize {
         match &node {
-            PreparedNode::Native(native) if native.tool().action() == Action::Read => {
+            PreparedNode::Native(native) if native.tool.action() == Action::Read => {
                 let _guard = runtime.operation_gate.read().await;
                 return match node {
                     PreparedNode::Native(native) => {
@@ -1137,7 +1137,9 @@ mod tests {
         jobs::{JobHandoff, JobWait},
         mcp::tools::test_support,
     };
-    use std::{fs, path::PathBuf};
+    use std::fs;
+    #[cfg(unix)]
+    use std::path::PathBuf;
 
     fn raw(bytes: usize) -> aw_tools::budget::RawPageBytes {
         aw_tools::budget::RawPageBytes::new(bytes).expect("test raw page budget")

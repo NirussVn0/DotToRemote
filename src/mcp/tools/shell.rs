@@ -2,9 +2,7 @@
 
 use std::{
     env,
-    io::Write as _,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::Arc,
     time::Duration,
 };
@@ -30,12 +28,9 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use tokio::{
-    fs,
-    io::{AsyncRead, AsyncReadExt},
-    process::Command,
-    time::Instant,
-};
+#[cfg(any(test, target_os = "linux"))]
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::{fs, process::Command, time::Instant};
 #[cfg(test)]
 use tokio_util::sync::CancellationToken as DrainStop;
 use tokio_util::task::AbortOnDropHandle;
@@ -56,6 +51,8 @@ use crate::{
     },
     mcp::RuntimeConfig,
 };
+#[cfg(any(test, target_os = "linux"))]
+use std::io::Write as _;
 #[cfg(target_os = "linux")]
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -63,6 +60,7 @@ use std::{
     io::{Read as _, Seek as _, SeekFrom},
     os::fd::{AsRawFd as _, FromRawFd as _},
     path::Component,
+    process::Stdio,
 };
 #[cfg(unix)]
 use std::{ffi::CString, os::unix::ffi::OsStrExt as _};
@@ -315,7 +313,6 @@ async fn forward_process_input(
     }
 }
 
-#[cfg(test)]
 #[cfg(test)]
 async fn spool_job_output<R>(
     mut reader: R,
@@ -2048,7 +2045,7 @@ impl LocalMachine {
         Ok(result)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     async fn execute_shell(
         &self,
         args: ShellArgs,
@@ -3225,10 +3222,10 @@ mod tests {
 
     use crate::logging::LogConfig;
     #[cfg(target_os = "linux")]
-    use crate::mcp::PreparedCacheMount;
+    use crate::mcp::{AccessNeed, MachineConfig, PreparedCacheMount, SandboxCacheMount};
     use crate::mcp::{
-        AccessNeed, AccessPolicy, AccessSpec, LocalMachine, MachineConfig, PreparedLaunchers,
-        RuntimeConfig, SandboxCacheMount, TransportContextToken,
+        AccessPolicy, AccessSpec, LocalMachine, PreparedLaunchers, RuntimeConfig,
+        TransportContextToken,
     };
 
     fn raw(bytes: usize) -> aw_tools::budget::RawPageBytes {
@@ -3239,6 +3236,7 @@ mod tests {
         aw_tools::budget::SerializedResultBytes::new(bytes).expect("test serialized result budget")
     }
 
+    #[cfg(unix)]
     fn compact_job_id(receipt: &str) -> &str {
         receipt
             .split_whitespace()
@@ -3247,8 +3245,7 @@ mod tests {
             .expect("compact standalone Job receipt")
     }
 
-    #[cfg(unix)]
-    fn direct_shell_machine(root: PathBuf, bash: PathBuf, max_bytes: usize) -> LocalMachine {
+    fn direct_shell_machine(root: PathBuf, shell: PathBuf, max_bytes: usize) -> LocalMachine {
         let access = AccessPolicy::from_spec(AccessSpec {
             base_dir: root.clone(),
             read_roots: vec![root.clone()],
@@ -3258,6 +3255,7 @@ mod tests {
             unrestricted_fs: false,
         })
         .unwrap();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let secure_fs = Arc::new(
             crate::secure_fs::SecureFs::new(
                 std::slice::from_ref(&root),
@@ -3286,7 +3284,7 @@ mod tests {
                 surface_policy: crate::limits::RuntimeSurfacePolicy::default(),
                 protected_paths: Vec::new(),
             },
-            launchers: PreparedLaunchers::for_test(Some(bash), None),
+            launchers: PreparedLaunchers::for_test(Some(shell), None),
 
             jobs: crate::jobs::JobManager::new(std::time::Duration::from_secs(
                 crate::limits::DEFAULT_JOB_RETENTION_SECS,
@@ -4336,11 +4334,11 @@ mod tests {
 
     #[test]
     fn output_limits_are_client_controlled_under_a_policy_ceiling() {
-        let Some(bash) = resolve_executable("bash") else {
-            return;
-        };
         let temp = tempfile::tempdir().unwrap();
-        let machine = direct_shell_machine(temp.path().canonicalize().unwrap(), bash, 1_048_576);
+        let machine = super::super::test_support::test_machine_with(
+            temp.path().canonicalize().unwrap(),
+            |config| config.max_output_bytes = 1_048_576,
+        );
         // Omitted -> 256 KiB product default, not the full profile ceiling.
         assert_eq!(machine.shell_runtime().output_limit(None), 256 * 1024);
         // Caller lowers it freely.
@@ -5436,24 +5434,45 @@ mod tests {
 
     #[tokio::test]
     async fn waited_shell_exit_immediately_ends_managed_background_descendants() {
-        let Some(bash) = resolve_executable("bash") else {
+        #[cfg(unix)]
+        let Some(shell) = resolve_executable("bash") else {
             return;
         };
+        #[cfg(windows)]
+        let shell_tool = crate::mcp::platform_shell_node_tool();
+        #[cfg(windows)]
+        let executable = format!("{}.exe", shell_tool.name());
+        #[cfg(windows)]
+        let shell = resolve_executable(&executable).expect("Windows PowerShell must be available");
+        #[cfg(unix)]
+        let shell_tool = aw_tools::filesystem::batch::NodeTool::Bash;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let marker = root.join("descendant-must-not-run");
-        let machine = direct_shell_machine(root, bash, 16 * 1024);
+        #[cfg(unix)]
+        let (command, timeout_secs, early_completion) = (
+            format!("(sleep 2; touch '{}') & printf done", marker.display()),
+            1,
+            Duration::from_millis(900),
+        );
+        #[cfg(windows)]
+        let (command, timeout_secs, early_completion) = (
+            powershell_background_descendant(&executable),
+            12,
+            Duration::from_secs(11),
+        );
+        let machine = direct_shell_machine(root, shell, 16 * 1024);
         let id = machine
             .start_shell_job(
                 ShellArgs {
-                    command: format!("(sleep 2; touch '{}') & printf done", marker.display()),
+                    command,
                     dir: ".".to_owned(),
                     stdin: None,
-                    timeout_secs: Some(1),
+                    timeout_secs: Some(timeout_secs),
                     max_output_bytes: Some(4096),
                     writes: None,
                 },
-                aw_tools::filesystem::batch::NodeTool::Bash,
+                shell_tool,
                 None,
                 false,
             )
@@ -5461,21 +5480,26 @@ mod tests {
             .id;
 
         let started_wait = Instant::now();
-        let status = loop {
-            let status: Value = serde_json::from_str(&machine.jobs.status(&id).unwrap()).unwrap();
-            if status["status"] != "working" {
-                break status;
+        let status = tokio::time::timeout(Duration::from_secs(timeout_secs + 2), async {
+            loop {
+                let status: Value =
+                    serde_json::from_str(&machine.jobs.status(&id).unwrap()).unwrap();
+                if status["status"] != "working" {
+                    break status;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
+        })
+        .await
+        .expect("shell and contained descendants must settle");
         assert_eq!(status["status"], "completed", "{status}");
         assert_eq!(status["exit_code"], 0, "{status}");
         assert_eq!(status["success"], false, "{status}");
         assert_eq!(status["tree"], "leftovers", "{status}");
         assert!(status["error"].is_null(), "{status}");
         assert!(
-            started_wait.elapsed() < Duration::from_millis(900),
-            "managed descendants must not hold completion to the 1s execution deadline"
+            started_wait.elapsed() < early_completion,
+            "managed descendants must not hold completion to the execution deadline"
         );
         assert_eq!(status["stdout"]["stored_bytes"], 4, "{status}");
         let partial = machine
@@ -5490,12 +5514,61 @@ mod tests {
             )
             .unwrap();
         assert!(partial.contains("done"), "{partial}");
+        #[cfg(unix)]
         tokio::time::sleep(Duration::from_millis(1300)).await;
+        #[cfg(windows)]
+        {
+            // A leaked child would observe this signal and write the marker.
+            std::fs::write(marker.with_file_name("descendant-release"), b"").unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         assert!(
             !marker.exists(),
             "managed descendant must be terminated when the waited shell exits"
         );
         machine.jobs.shutdown().await.unwrap();
+    }
+
+    #[cfg(windows)]
+    fn powershell_background_descendant(executable: &str) -> String {
+        use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+        // The reaped parent must observe a live child before it exits. The
+        // descendant only writes the marker if released after parent completion.
+        // Its deadline bounds the fixture even if the Job Object cleanup fails.
+        let child = r#"
+$ErrorActionPreference = 'Stop'
+[IO.File]::WriteAllText('descendant-ready', 'ready')
+$clock = [Diagnostics.Stopwatch]::StartNew()
+while ($clock.Elapsed.TotalSeconds -lt 20) {
+    if ([IO.File]::Exists('descendant-release')) {
+        [IO.File]::WriteAllText('descendant-must-not-run', 'late')
+        break
+    }
+    Start-Sleep -Milliseconds 20
+}
+"#;
+        let bytes: Vec<u8> = child.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let child = BASE64.encode(bytes);
+        format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$info = [Diagnostics.ProcessStartInfo]::new()
+$info.FileName = Join-Path $PSHOME '{executable}'
+$info.Arguments = '-NoLogo -NoProfile -NonInteractive -EncodedCommand {child}'
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+$info.WorkingDirectory = [Environment]::CurrentDirectory
+$proc = [Diagnostics.Process]::Start($info)
+$clock = [Diagnostics.Stopwatch]::StartNew()
+while (-not [IO.File]::Exists('descendant-ready')) {{
+    if ($proc.HasExited -or $clock.Elapsed.TotalSeconds -gt 7) {{
+        throw 'The background descendant never became ready'
+    }}
+    Start-Sleep -Milliseconds 20
+}}
+[Console]::Out.Write('done')
+"#,
+        )
     }
 
     #[cfg(target_os = "linux")]

@@ -7,17 +7,19 @@
 //! is using it. Reparse points are refused even if introduced after the
 //! original policy canonicalization.
 use std::{
+    ffi::OsStr,
     io,
     os::windows::{
         ffi::OsStrExt as _,
         io::{FromRawHandle, OwnedHandle},
     },
-    path::{Component, Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
 };
 
 use anyhow::{Context as _, Result, bail};
 use windows_sys::Win32::{
     Foundation::{GENERIC_READ, GENERIC_WRITE},
+    Globalization::{CSTR_EQUAL, CompareStringOrdinal},
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -25,6 +27,101 @@ use windows_sys::Win32::{
         GetFileInformationByHandle, OPEN_EXISTING,
     },
 };
+
+// DOS and verbatim spellings of the same drive/share are one guard namespace.
+enum GuardNamespace {
+    Drive(u8),
+    Unc(Vec<u16>, Vec<u16>),
+}
+
+fn guard_name(name: &OsStr) -> Option<Vec<u16>> {
+    let mut units = name.encode_wide().collect::<Vec<_>>();
+    // Win32 can discard trailing dots/spaces. Treat these spellings as
+    // equivalent for a deny even when a verbatim spelling could be distinct.
+    let end = units
+        .iter()
+        .rposition(|unit| !matches!(*unit, 0x20 | 0x2e))?;
+    units.truncate(end + 1);
+    if units
+        .iter()
+        .any(|unit| matches!(*unit, 0 | 0x2f | 0x3a | 0x5c))
+    {
+        return None;
+    }
+    Some(units)
+}
+
+fn guard_components(path: &Path) -> Option<(GuardNamespace, Vec<Vec<u16>>)> {
+    let mut components = path.components();
+    let Component::Prefix(prefix) = components.next()? else {
+        return None;
+    };
+    let namespace = match prefix.kind() {
+        Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => GuardNamespace::Drive(drive),
+        Prefix::UNC(host, share) | Prefix::VerbatimUNC(host, share) => {
+            GuardNamespace::Unc(guard_name(host)?, guard_name(share)?)
+        }
+        _ => return None,
+    };
+    if components.next() != Some(Component::RootDir) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for component in components {
+        match component {
+            Component::Normal(name) => parts.push(guard_name(name)?),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop();
+            }
+            _ => return None,
+        }
+    }
+    Some((namespace, parts))
+}
+
+fn guard_name_matches(left: &[u16], right: &[u16]) -> bool {
+    let (Ok(left_len), Ok(right_len)) = (i32::try_from(left.len()), i32::try_from(right.len()))
+    else {
+        return true;
+    };
+    // SAFETY: each slice stays live and the lengths describe its code units.
+    // Use the Windows case table, not Rust's UTF-8/ASCII approximation.
+    let result =
+        unsafe { CompareStringOrdinal(left.as_ptr(), left_len, right.as_ptr(), right_len, 1) };
+    // API failure is not evidence that a deny guard is disjoint.
+    result == CSTR_EQUAL || result == 0
+}
+
+/// Compare guard names after callers resolve filesystem aliases. This is a
+/// conservative exclusion check, not a grant or a substitute for file identity.
+pub(crate) fn paths_overlap(left: &Path, right: &Path) -> bool {
+    let (Some((left_namespace, left_parts)), Some((right_namespace, right_parts))) =
+        (guard_components(left), guard_components(right))
+    else {
+        // A drive-relative path or unrecognized device namespace is ambiguous.
+        return true;
+    };
+
+    let same_namespace = match (left_namespace, right_namespace) {
+        (GuardNamespace::Drive(left), GuardNamespace::Drive(right)) => {
+            left.eq_ignore_ascii_case(&right)
+        }
+        (
+            GuardNamespace::Unc(left_host, left_share),
+            GuardNamespace::Unc(right_host, right_share),
+        ) => {
+            guard_name_matches(&left_host, &right_host)
+                && guard_name_matches(&left_share, &right_share)
+        }
+        _ => false,
+    };
+    same_namespace
+        && left_parts
+            .iter()
+            .zip(&right_parts)
+            .all(|(left, right)| guard_name_matches(left, right))
+}
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()

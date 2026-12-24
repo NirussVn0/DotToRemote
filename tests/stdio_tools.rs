@@ -235,6 +235,60 @@ fn initialize_request(id: u64) -> Value {
     })
 }
 
+#[test]
+fn stdio_explicit_deny_guards_data_without_blocking_a_sibling() {
+    const DENIED: &str = "private-fixture-marker";
+    const VISIBLE: &str = "public-fixture-marker";
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    for (directory, value) in [("Protected", DENIED), ("Protected-sibling", VISIBLE)] {
+        std::fs::create_dir(root.join(directory)).unwrap();
+        std::fs::write(root.join(directory).join("marker.txt"), value).unwrap();
+    }
+    let mut config: Value = serde_json::from_str(&config_json()).unwrap();
+    config["permissions"]["default_allow"] = json!(false);
+    config["permissions"]["deny_rw"] = json!(["Protected"]);
+    std::fs::create_dir(root.join(".state")).unwrap();
+    std::fs::write(root.join(".state/config.jsonc"), config.to_string()).unwrap();
+
+    let mut probe = Probe::start(&root);
+    let init = probe.request(&initialize_request(1));
+    assert_eq!(init["result"]["serverInfo"]["name"], "dotrm");
+    let allowed = probe.request(&call_request(
+        2,
+        "read",
+        json!({"path":"Protected-sibling/marker.txt","numbered":false}),
+    ));
+    assert_ne!(allowed["result"]["isError"], true, "{allowed}");
+    assert_eq!(text_of(&allowed).trim_end(), VISIBLE);
+
+    // Different case denotes the same name on a Windows default volume. On a
+    // case-sensitive host, exercise the actual deny rather than a missing path.
+    let blocked = if cfg!(windows) {
+        "pROTECTED/marker.txt"
+    } else {
+        "Protected/marker.txt"
+    };
+    let denied = probe.request(&call_request(
+        3,
+        "read",
+        json!({"path":blocked,"numbered":false}),
+    ));
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    assert!(!denied.to_string().contains(DENIED));
+    let denied = probe.request(&call_request(
+        4,
+        "write",
+        json!({"path":blocked,"content":"must-not-change"}),
+    ));
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    probe.finish();
+    assert_eq!(
+        std::fs::read_to_string(root.join("Protected/marker.txt")).unwrap(),
+        DENIED
+    );
+}
+
 #[tokio::test]
 async fn stdio_mock_agent_reads_only_its_fixture_scope() {
     use std::{collections::BTreeMap, time::Duration};
