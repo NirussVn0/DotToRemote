@@ -81,7 +81,7 @@ fn current_user_sid() -> Result<String> {
     let value = String::from_utf16(unsafe { std::slice::from_raw_parts(encoded, length) });
     // SAFETY: the SID string was allocated using LocalAlloc.
     unsafe { LocalFree(encoded.cast()) };
-    Ok(value.context("Windows user SID was invalid UTF-16")?)
+    value.context("Windows user SID was invalid UTF-16")
 }
 
 pub(crate) fn protect(path: &Path, directory: bool) -> Result<()> {

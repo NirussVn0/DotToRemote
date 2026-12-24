@@ -248,10 +248,10 @@ impl WindowsUnrestricted {
         {
             let host = self.model_host_path(&path.path)?;
             Self::merge_rights(&mut rights, Self::namespace_root(&host)?, path.access);
-            if path.follow_final {
-                if let Some(target_root) = Self::observed_final_target_root(&host)? {
-                    Self::merge_rights(&mut rights, target_root, path.access);
-                }
+            if path.follow_final
+                && let Some(target_root) = Self::observed_final_target_root(&host)?
+            {
+                Self::merge_rights(&mut rights, target_root, path.access);
             }
         }
         if rights.is_empty() {

@@ -13,18 +13,24 @@ use std::{
         ffi::OsStrExt as _,
         io::{FromRawHandle, OwnedHandle},
     },
-    path::{Component, Path, PathBuf, Prefix},
+    path::{Component, Path, Prefix},
 };
 
+#[cfg(test)]
 use anyhow::{Context as _, Result, bail};
+#[cfg(test)]
+use std::path::PathBuf;
+#[cfg(test)]
 use windows_sys::Win32::{
     Foundation::{GENERIC_READ, GENERIC_WRITE},
+    Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT},
+};
+use windows_sys::Win32::{
     Globalization::{CSTR_EQUAL, CompareStringOrdinal},
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        GetFileInformationByHandle, OPEN_EXISTING,
+        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
     },
 };
 
@@ -169,6 +175,7 @@ fn handle_information(handle: &OwnedHandle) -> io::Result<BY_HANDLE_FILE_INFORMA
     Ok(unsafe { info.assume_init() })
 }
 
+#[cfg(test)]
 fn checked_attributes(handle: &OwnedHandle, directory: bool) -> Result<()> {
     let attributes = handle_information(handle)?.dwFileAttributes;
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -199,11 +206,13 @@ pub(crate) fn path_identity(path: &Path) -> io::Result<(u32, u64)> {
 /// An ancestor and the requested directory are kept open with no delete
 /// sharing, preventing renames or junction swaps across subsequent pathname
 /// operations. For a new path, absent parents are created under held ancestors.
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct PinnedDirectory {
     _handles: Vec<OwnedHandle>,
 }
 
+#[cfg(test)]
 impl PinnedDirectory {
     pub(crate) fn new(path: &Path, create_missing: bool) -> Result<Self> {
         if !path.is_absolute() {
@@ -265,6 +274,7 @@ impl PinnedDirectory {
 
 /// The final file is also opened without following a late symlink. Once open,
 /// the handle refers to the same inode even if unrelated software renames it.
+#[cfg(test)]
 pub(crate) fn open_file(path: &Path, write: bool) -> Result<std::fs::File> {
     let _parents = PinnedDirectory::parent(path, false)?;
     let file = raw_open(
