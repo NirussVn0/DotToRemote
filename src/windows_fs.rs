@@ -93,11 +93,19 @@ fn guard_name_matches(left: &[u16], right: &[u16]) -> bool {
     result == CSTR_EQUAL || result == 0
 }
 
-/// Compare guard names after callers resolve filesystem aliases. This is a
-/// conservative exclusion check, not a grant or a substitute for file identity.
+/// Compare guard names after callers resolve filesystem aliases. These are
+/// conservative exclusion checks, not grants or substitutes for file identity.
 pub(crate) fn paths_overlap(left: &Path, right: &Path) -> bool {
+    matches_guard(left, right, true)
+}
+
+pub(crate) fn denied_path(path: &Path, guard: &Path) -> bool {
+    matches_guard(path, guard, false)
+}
+
+fn matches_guard(path: &Path, guard: &Path, include_ancestor: bool) -> bool {
     let (Some((left_namespace, left_parts)), Some((right_namespace, right_parts))) =
-        (guard_components(left), guard_components(right))
+        (guard_components(path), guard_components(guard))
     else {
         // A drive-relative path or unrecognized device namespace is ambiguous.
         return true;
@@ -117,6 +125,7 @@ pub(crate) fn paths_overlap(left: &Path, right: &Path) -> bool {
         _ => false,
     };
     same_namespace
+        && (include_ancestor || left_parts.len() >= right_parts.len())
         && left_parts
             .iter()
             .zip(&right_parts)

@@ -3222,10 +3222,10 @@ mod tests {
 
     use crate::logging::LogConfig;
     #[cfg(target_os = "linux")]
-    use crate::mcp::{AccessNeed, MachineConfig, PreparedCacheMount, SandboxCacheMount};
+    use crate::mcp::PreparedCacheMount;
     use crate::mcp::{
-        AccessPolicy, AccessSpec, LocalMachine, PreparedLaunchers, RuntimeConfig,
-        TransportContextToken,
+        AccessNeed, AccessPolicy, AccessSpec, LocalMachine, MachineConfig, PreparedLaunchers,
+        RuntimeConfig, SandboxCacheMount, TransportContextToken,
     };
 
     fn raw(bytes: usize) -> aw_tools::budget::RawPageBytes {
@@ -3245,7 +3245,17 @@ mod tests {
             .expect("compact standalone Job receipt")
     }
 
+    #[cfg(unix)]
     fn direct_shell_machine(root: PathBuf, shell: PathBuf, max_bytes: usize) -> LocalMachine {
+        direct_shell_machine_with_timeout(root, shell, max_bytes, 5)
+    }
+
+    fn direct_shell_machine_with_timeout(
+        root: PathBuf,
+        shell: PathBuf,
+        max_bytes: usize,
+        max_shell_timeout_secs: u64,
+    ) -> LocalMachine {
         let access = AccessPolicy::from_spec(AccessSpec {
             base_dir: root.clone(),
             read_roots: vec![root.clone()],
@@ -3275,7 +3285,7 @@ mod tests {
                 allow_shell: true,
                 sandbox_shell: false,
                 allow_network: true,
-                max_shell_timeout_secs: 5,
+                max_shell_timeout_secs,
                 max_output_bytes: max_bytes,
                 max_read_bytes: max_bytes,
                 max_write_bytes: max_bytes,
@@ -5461,7 +5471,8 @@ mod tests {
             12,
             Duration::from_secs(11),
         );
-        let machine = direct_shell_machine(root, shell, 16 * 1024);
+        let machine =
+            direct_shell_machine_with_timeout(root, shell, 16 * 1024, timeout_secs.max(5));
         let id = machine
             .start_shell_job(
                 ShellArgs {

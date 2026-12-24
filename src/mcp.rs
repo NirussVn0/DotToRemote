@@ -802,6 +802,19 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
 }
 
+fn matches_deny(path: &Path, guard: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        // has_*_capability uses "/" as an inventory sentinel for unrestricted
+        // access. It is not an actual Windows candidate path.
+        path != Path::new("/") && crate::windows_fs::denied_path(path, guard)
+    }
+    #[cfg(unix)]
+    {
+        path.starts_with(guard)
+    }
+}
+
 /// Absent, or below a non-directory: nothing exists at the path yet.
 pub(crate) fn is_missing(error: &std::io::Error) -> bool {
     matches!(
@@ -961,13 +974,13 @@ impl AccessPolicy {
     fn denied_read(&self, path: &Path) -> bool {
         self.deny_read_roots
             .iter()
-            .any(|root| path.starts_with(root))
+            .any(|root| matches_deny(path, root))
     }
 
     fn denied_write(&self, path: &Path) -> bool {
         self.deny_write_roots
             .iter()
-            .any(|root| path.starts_with(root))
+            .any(|root| matches_deny(path, root))
     }
 
     fn overlaps_deny_read(&self, path: &Path) -> bool {
@@ -1809,17 +1822,27 @@ impl LocalMachine {
             if !fs::metadata(&source).await?.is_dir() {
                 continue;
             }
-            if access.overlaps_deny_read(&source)
-                || access.overlaps_deny_read(&target)
-                || protected_paths.iter().any(|protected| {
-                    paths_overlap(&source, protected) || paths_overlap(&target, protected)
-                })
-            {
+            let deny_read = access.overlaps_deny_read(&source)
+                || protected_paths
+                    .iter()
+                    .any(|protected| paths_overlap(&source, protected));
+            let deny_write = access.overlaps_deny_write(&source);
+            // The validated /tmp/home destination is a POSIX sandbox name,
+            // never a path on a Windows drive. Windows still guards the
+            // actual cache source against all host denies/protected paths.
+            #[cfg(unix)]
+            let (deny_read, deny_write) = (
+                deny_read
+                    || access.overlaps_deny_read(&target)
+                    || protected_paths
+                        .iter()
+                        .any(|protected| paths_overlap(&target, protected)),
+                deny_write || access.overlaps_deny_write(&target),
+            );
+            if deny_read {
                 continue;
             }
-            let writable = mount.writable
-                && !access.overlaps_deny_write(&source)
-                && !access.overlaps_deny_write(&target);
+            let writable = mount.writable && !deny_write;
             if !cache_targets.insert(target.clone()) {
                 bail!(
                     "internal error: duplicate cache sandbox target: {}",
@@ -2943,6 +2966,26 @@ mod tests {
         ));
         // A deny check must not treat an ambiguous drive-relative path as safe.
         assert!(policy.overlaps_deny_read(Path::new(r"C:résumé")));
+
+        // Ordinary file-deny checks are directional, unlike cache overlap.
+        for path in ["c:/WORKSPACE/résumé/child", "c:/workspace/RÉSUMÉ"] {
+            assert!(policy.denied_read(Path::new(path)));
+        }
+        assert!(policy.denied_write(Path::new("C:/Workspace/inventory/item")));
+        assert!(!policy.denied_read(Path::new(r"c:\workspace")));
+        assert!(!policy.denied_read(Path::new("c:/workspace/résumé-backup")));
+        assert!(!policy.denied_write(Path::new("c:/workspace/résumé/child")));
+
+        // The synthetic unrestricted inventory sentinel is not a DOS path.
+        let mut unrestricted = policy;
+        unrestricted.unrestricted_fs = true;
+        unrestricted.read_roots.clear();
+        unrestricted.write_roots.clear();
+        assert!(unrestricted.has_read_capability());
+        assert!(unrestricted.has_write_capability());
+        assert!(unrestricted.has_read_write_capability());
+        assert!(unrestricted.can_read(Path::new("c:/workspace/résumé-backup/file")));
+        assert!(!unrestricted.can_read(Path::new("c:/workspace/résumé/file")));
     }
 
     #[test]
