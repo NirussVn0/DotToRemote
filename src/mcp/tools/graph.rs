@@ -1347,13 +1347,42 @@ mod tests {
         ));
     }
 
+    // Fixtures originate in the host filesystem, but Graph arguments use the
+    // model-visible grammar: C:/dir/file or //server/share/dir/file on Windows.
+    // canonicalize() supplies a Win32 verbatim path (\\?\...), not a model
+    // path. Translate this trusted fixture only; never reinterpret user input.
+    fn fixture_model_path(path: &Path) -> String {
+        let native = path.to_str().unwrap();
+        #[cfg(windows)]
+        {
+            use std::path::{Component, Prefix};
+            match path.components().next() {
+                Some(Component::Prefix(prefix)) => match prefix.kind() {
+                    Prefix::VerbatimDisk(_) => {
+                        native.strip_prefix(r"\\?\").unwrap().replace('\\', "/")
+                    }
+                    Prefix::VerbatimUNC(_, _) => format!(
+                        "//{}",
+                        native.strip_prefix(r"\\?\UNC\").unwrap().replace('\\', "/")
+                    ),
+                    Prefix::Disk(_) | Prefix::UNC(_, _) => native.replace('\\', "/"),
+                    _ => panic!("fixture path has an unsupported Windows namespace"),
+                },
+                _ => panic!("fixture path must be Windows absolute"),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            native.to_owned()
+        }
+    }
+
     #[test]
     fn shell_write_hints_accept_absolute_scopes_and_preserve_empty_vs_unknown() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let machine = test_support::test_machine(root.clone());
-        let absolute = root.join("absolute.txt");
-        let absolute = absolute.to_str().unwrap().replace('\\', "/");
+        let absolute = fixture_model_path(&root.join("absolute.txt"));
         let absolute_args = GraphShellArgs {
             command: "true".into(),
             dir: ".".into(),
@@ -1366,6 +1395,11 @@ mod tests {
         let absolute_footprint = shell_footprint(&machine, &absolute_args, &root).unwrap();
         assert!(!absolute_footprint.unknown_write());
         assert_eq!(absolute_footprint.scopes().len(), 1);
+        // The absolute and relative forms must occupy the same scheduler key.
+        assert_eq!(
+            absolute_footprint.scopes()[0].path,
+            machine.shared_fs.scheduling_path("absolute.txt").unwrap()
+        );
 
         let empty_args = GraphShellArgs {
             writes: Some(Vec::new()),
@@ -1381,6 +1415,75 @@ mod tests {
         };
         let unknown = shell_footprint(&machine, &unknown_args, &root).unwrap();
         assert!(unknown.unknown_write());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_write_hints_use_model_drive_and_unc_namespaces_not_devices() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let machine = test_support::test_machine(root.clone());
+        assert_eq!(
+            fixture_model_path(Path::new(r"C:\Repo\file.txt")),
+            "C:/Repo/file.txt"
+        );
+        assert_eq!(
+            fixture_model_path(Path::new(r"\\server\share\Repo\file.txt")),
+            "//server/share/Repo/file.txt"
+        );
+        for (native, model) in [
+            (r"\\?\C:\Repo\file.txt", "C:/Repo/file.txt"),
+            (
+                r"\\?\UNC\server\share\Repo\file.txt",
+                "//server/share/Repo/file.txt",
+            ),
+        ] {
+            assert_eq!(fixture_model_path(Path::new(native)), model);
+            let args = GraphShellArgs {
+                command: "true".into(),
+                dir: ".".into(),
+                stdin: None,
+                timeout_secs: None,
+                max_output_bytes: None,
+                writes: Some(vec![model.into()]),
+                interactive: false,
+            };
+            // Scheduler metadata only. No access to these synthetic host paths
+            // (including the UNC share) is attempted or granted.
+            let footprint = shell_footprint(&machine, &args, &root).unwrap();
+            assert!(!footprint.unknown_write(), "{model}");
+            assert_eq!(footprint.scopes().len(), 1);
+            assert_eq!(
+                footprint.scopes()[0].path,
+                machine.shared_fs.scheduling_path(model).unwrap()
+            );
+
+            for invalid in [native, "//?/C:/Repo/file.txt"] {
+                let invalid_args = GraphShellArgs {
+                    writes: Some(vec![invalid.into()]),
+                    ..args.clone()
+                };
+                assert!(shell_footprint(&machine, &invalid_args, &root).is_err());
+            }
+        }
+
+        // Device paths and unsupported structural forms cannot be used to
+        // assert a known disjoint footprint, even when the OS parses them.
+        for invalid in [r"\\.\C:\Repo\file.txt", "//./C:/Repo/file.txt"] {
+            let args = GraphShellArgs {
+                command: "true".into(),
+                dir: ".".into(),
+                stdin: None,
+                timeout_secs: None,
+                max_output_bytes: None,
+                writes: Some(vec![invalid.into()]),
+                interactive: false,
+            };
+            if let Ok(footprint) = shell_footprint(&machine, &args, &root) {
+                assert!(footprint.unknown_write(), "{invalid}");
+                assert!(footprint.scopes().is_empty());
+            }
+        }
     }
 
     #[test]

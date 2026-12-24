@@ -7857,9 +7857,16 @@ mod tests {
             JobCompletion::completed_with_exit(SharedProcessExit::Signal(9), false, stream, stream);
         assert_eq!(outside_command_exit_signal(&external), Some(9));
         assert_eq!(product_stopped_by(&external), None);
+        // Signal(9) is synthetic here. The platform cannot infer a Unix
+        // signal name on Windows, so retain the numeric external-exit evidence.
+        let expected_external = if cfg!(windows) {
+            "exit id=j:1 signal=9 from=outside"
+        } else {
+            "exit id=j:1 signal=SIGKILL from=outside"
+        };
         assert_eq!(
             process_lifecycle_message("j:1", &external).as_deref(),
-            Some("exit id=j:1 signal=SIGKILL from=outside")
+            Some(expected_external)
         );
 
         let timeout = JobCompletion::timed_out(stream, stream).with_process_facts(
