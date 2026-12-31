@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from project_exchange import copy_local, private_dir
+
 CLIENT = Path(__file__).with_name("project_exchange.py").resolve()
 
 
@@ -71,6 +73,20 @@ def main(binary):
         link.symlink_to(registry)
         run("list", ok=False, config=link)
         run("pull", "unknown", "input.bin", "input.bin", ok=False)
+        run("pull", "alpha", "CON.bin", "blocked.bin", ok=False)
+        # A path replacement must not redirect the publish to the substituted directory.
+        pin = base / "pin"
+        pin.mkdir(mode=0o700)
+        handle = private_dir(pin)
+        moved = base / "moved"
+        try:
+            pin.rename(moved)
+            pin.mkdir(mode=0o700)
+            copy_local(handle, "check.bin", b"proof")
+            assert (moved / "check.bin").read_bytes() == b"proof"
+            assert not (pin / "check.bin").exists()
+        finally:
+            os.close(handle)
         for name in ("alpha", "beta"):
             expected = name.encode() + b"\x00\xff"
             receipt = run("pull", name, "input.bin", "input.bin")
@@ -83,6 +99,7 @@ def main(binary):
             (local / "result.bin").write_bytes(out)
             receipt = run("push", name, "result.bin", "result.bin")
             assert receipt["sha256"] == hashlib.sha256(out).hexdigest()
+            assert receipt["sha256_basis"] == "submitted_bytes"
             target = base / f"target-{name}" / "workspace"
             assert (target / "result.bin").read_bytes() == out
             assert (target / "input.bin").read_bytes() == expected

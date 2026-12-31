@@ -19,9 +19,16 @@ FRAME = 256 * 1024
 PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z")
 
 
+DOS = {"CON", "PRN", "AUX", "NUL"} | {f"{p}{n}" for p in ("COM", "LPT") for n in range(1, 10)}
+
+
+def portable(part):
+    return PART.fullmatch(part) and not part.endswith(".") and part.split(".")[0].upper() not in DOS
+
+
 def rel(path):
     parts = path.split("/")
-    if len(parts) > 32 or any(not PART.fullmatch(p) or p.endswith(".") for p in parts):
+    if len(parts) > 32 or any(not portable(p) for p in parts):
         raise ValueError("expected portable relative file path")
     return path
 
@@ -223,7 +230,7 @@ def execute(args):
         return
     spec = projects[args.project]
     remote = rel(args.remote)
-    if not PART.fullmatch(args.local) or args.local.endswith("."):
+    if not portable(args.local):
         raise ValueError("local file must be a single portable filename")
     directory = private_dir(Path(spec["workspace"]))
     try:
@@ -241,7 +248,8 @@ def execute(args):
     finally:
         os.close(directory)
     print(json.dumps({"direction": args.command, "project": args.project, "path": remote,
-                      "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}))
+                      "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                      "sha256_basis": "submitted_bytes" if args.command == "push" else "received_bytes"}))
 
 
 def main():

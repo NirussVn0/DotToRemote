@@ -81,7 +81,8 @@ Remote paths are relative, without hidden or parent-traversal components.
 The descriptor-scoped server policy remains authoritative, including its
 existing treatment of in-scope read aliases. A request is bounded to one
 file and 64 KiB raw or the smaller peer response ceiling; partial pulls are
-refused. Receipts contain size and SHA-256. Push requires an advertised
+refused. Receipts contain size and SHA-256; push hashes submitted bytes,
+not a separate remote readback. Pull hashes received bytes. Push requires an advertised
 bwrite.create_only operation and never overwrites a preexisting file, even
 if the bytes match. If a reply is lost, inspect the destination before
 retrying; the client never retries writes automatically. No credentials,
