@@ -144,6 +144,24 @@ def main(binary):
         run("push", "alpha", "restored.bin", "result.bin")
         assert (base / "target-alpha/workspace/restored.bin").read_bytes() == b"\xff\x00ahpla"
         print("PASS: actual stdio transfer, binary receipts, selection, no-clobber, independent projects, policy preview/apply/export and deny/reopen")
+        # Optional browser fixture. The page is authored here, not untrusted remote code.
+        browser = os.environ.get("DOTRM_TEST_BROWSER")
+        if browser:
+            html = b"<!doctype html><title>fixture</title><p id='proof'></p><script>document.querySelector('#proof').textContent='DTR_RENDERED';</script>"
+            original = base / "target-alpha/workspace/demo.html"
+            original.write_bytes(html)
+            run("pull", "alpha", "demo.html", "demo.html")
+            local = base / "local-alpha/demo.html"
+            profile = base / "chromium-profile"
+            # Keep Chromium sandbox enabled. Only the known fixture is loaded.
+            result = subprocess.run([browser, "--headless", "--disable-gpu",
+                                    "--disable-background-networking", "--no-first-run",
+                                    f"--user-data-dir={profile}", "--dump-dom", local.as_uri()],
+                                    capture_output=True, text=True, timeout=30)
+            assert result.returncode == 0, result.stderr[-1000:]
+            assert '<p id="proof">DTR_RENDERED</p>' in result.stdout
+            assert original.read_bytes() == html
+            print("PASS: pulled HTML fixture rendered locally in Chromium; target bytes unchanged")
 
 
 if __name__ == "__main__":

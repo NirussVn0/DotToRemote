@@ -24,13 +24,26 @@ DotToRemote (`dotrm`) is a Rust MCP server for connecting compatible agents to e
 | Installation | Local-artifact installers for Unix and Windows, checksum option and previous-binary rollback |
 | Other transports | Existing HTTP / OpenAI Tunnel adapters; live account integration remains unverified |
 
+## Scoped project exchange & access settings
+
+Register a separate authorized profile per project and an owner-controlled POSIX 0700 local workspace. Follow the [exchange quickstart](docs/integrations.md#project-scoped-exchange) to set the trusted registry and verified SSH launcher. Then:
+
+~~~sh
+python3 scripts/project_exchange.py list
+python3 scripts/project_exchange.py pull demo src/input.bin input.bin
+# Run a separately selected trusted local test.
+python3 scripts/project_exchange.py push demo reports/result.bin result.bin
+~~~
+
+The exchange is one file per operation (64 KiB ceiling, or lower peer limit), with atomic create-only writes and SHA-256 receipts. It does not register a live Dot account or automatically execute transferred content. Access preview/apply/export and UTC schedules use the [owner policy](docs/integrations.md#optional-local-access-window). Use existing authenticated SSH or OAuth/TLS pairing; no new key exchange protocol is introduced. Native Windows client/policy support, real two-machine Dot and browser integration remain unverified.
+
 ## Terminal dashboard
 
 ![Actual Linux terminal capture of DotToRemote 0.14.3 in offline mode, with orange tabs, release and platform cards, and keyboard and mouse controls](docs/assets/tui-dashboard.png)
 
-*Actual PTY capture of candidate `a0cdf82`, Linux x64, offline demo; no connected agent, live profile, or production measurements. The publish-only documentation change does not alter the TUI.*
+*Historical actual three-tab PTY capture of candidate `a0cdf82`, Linux x64, offline demo; no connected agent, live profile, or production measurements. The publish-only documentation change does not alter the TUI.*
 
-Open `dotrm tui` for Overview, Doctor and Help. Switch with **1–3**, **Tab** or a mouse click; scroll with **↑/↓**, PgUp/PgDn or the wheel; quit with **Q**, Esc or Ctrl+C. `dotrm --color never tui` also provides monochrome navigation. The dashboard does not open a profile, listener or tunnel.
+Open `dotrm tui` for Overview, Doctor, Help, Logs and Settings. Switch with **1–5**, **Tab** or a mouse click; scroll with **↑/↓**, PgUp/PgDn or the wheel; quit with **Q**, Esc or Ctrl+C. `dotrm --color never tui` also provides monochrome navigation. The dashboard does not open a listener or tunnel. Logs display bounded, redacted operation metadata; Settings show the optional owner access policy.
 
 ## Build and install
 
