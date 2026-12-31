@@ -17,6 +17,9 @@ def main(binary):
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory).resolve()
         projects = {}
+        owner_open = {"version": 1, "paused": False,
+                      "windows": [{"weekday": n, "start": 0, "end": 1440} for n in range(1, 8)]}
+        policies = {}
         for name in ("alpha", "beta"):
             target = base / f"target-{name}"
             project = target / "workspace"
@@ -36,12 +39,19 @@ def main(binary):
                 "max_read_bytes": 65536, "max_write_bytes": 65536,
                 "max_output_bytes": 65536,
             }))
+            policy = target / "state/abird/dotlink/access-policy-v1/policy.json"
+            policy.parent.mkdir(mode=0o700, parents=True)
+            policy.parent.chmod(0o700)
+            policy.write_text(json.dumps(owner_open))
+            policy.chmod(0o600)
+            policies[name] = (policy, target)
             wrapper = target / "start.py"
             wrapper.write_text(
                 "import os\n"
                 f"os.chdir({str(project)!r})\n"
                 f"os.environ['DOTLINK_CONFIG_FILE']={str(profile)!r}\n"
                 f"os.environ['XDG_STATE_HOME']={str(target / 'state')!r}\n"
+                f"os.environ['DOTRM_ACCESS_POLICY']={str(policy)!r}\n"
                 f"os.environ['XDG_CONFIG_HOME']={str(target / 'config')!r}\n"
                 f"os.environ['XDG_CACHE_HOME']={str(target / 'cache')!r}\n"
                 "os.environ.pop('DOTLINK_API_KEY',None)\n"
@@ -104,7 +114,36 @@ def main(binary):
             assert (target / "result.bin").read_bytes() == out
             assert (target / "input.bin").read_bytes() == expected
             run("push", name, "result.bin", "result.bin", ok=False)
-        print("PASS: actual stdio transfer, binary receipts, selection, no-clobber and independent project bytes")
+        # Owner policy settings must restrict the actual exchange entry.
+        policy, target = policies["alpha"]
+        paused = {**owner_open, "paused": True}
+        candidate = private / "candidate.json"
+        candidate.write_text(json.dumps(paused))
+        candidate.chmod(0o600)
+        env = {**os.environ, "DOTRM_ACCESS_POLICY": str(policy), "XDG_STATE_HOME": str(target / "state")}
+
+        def access(*args):
+            result = subprocess.run([str(binary), *args], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            assert result.returncode == 0, result.stderr
+            return result.stdout
+
+        access("access-preview", str(candidate))
+        assert json.loads(policy.read_text()) == owner_open
+        access("access-apply", str(candidate))
+        assert json.loads(access("access-export")) == paused
+        run("pull", "alpha", "input.bin", "blocked.bin", ok=False)
+        run("push", "alpha", "blocked.bin", "result.bin", ok=False)
+        assert not (base / "local-alpha/blocked.bin").exists()
+        assert not (base / "target-alpha/workspace/blocked.bin").exists()
+        run("pull", "beta", "input.bin", "still-open.bin")
+        candidate.write_text(json.dumps(owner_open))
+        access("access-apply", str(candidate))
+        assert json.loads(access("access-export")) == owner_open
+        run("pull", "alpha", "input.bin", "restored.bin")
+        run("push", "alpha", "restored.bin", "result.bin")
+        assert (base / "target-alpha/workspace/restored.bin").read_bytes() == b"\xff\x00ahpla"
+        print("PASS: actual stdio transfer, binary receipts, selection, no-clobber, independent projects, policy preview/apply/export and deny/reopen")
 
 
 if __name__ == "__main__":
