@@ -91,8 +91,9 @@ automatic execution of downloaded content, or browser automation is included.
 ## Optional local access window
 
 Set `DOTRM_ACCESS_POLICY` to an absolute, owner-controlled local JSON
-file outside all remotely writable roots. Secure its parents; on
-Windows configure owner-only ACLs before launching the runtime. Without
+file outside all remotely writable roots. Secure its parents. This
+policy is supported on Unix only: a configured policy fails closed on
+Windows until native ACL verification is available. Without
 that variable, existing behavior is unchanged. A configured missing,
 malformed or unreadable policy denies incoming MCP tool calls, native
 task-result reads and remote task cancellation before dispatch. Already

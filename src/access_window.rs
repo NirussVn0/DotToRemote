@@ -65,6 +65,9 @@ pub(crate) fn bounded_file(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 fn load(path: &Path) -> Result<Policy> {
+    if cfg!(windows) {
+        bail!("configured access policy is not supported on Windows without ACL verification");
+    }
     let p: Policy = serde_json::from_slice(&bounded_file(path)?)
         .map_err(|_| anyhow::anyhow!("invalid access policy JSON"))?;
     if p.version != 1
