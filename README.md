@@ -39,9 +39,9 @@ The exchange is one file per operation (64 KiB ceiling, or lower peer limit), wi
 
 ## Terminal dashboard
 
-![Actual Linux terminal capture of DotToRemote 0.14.3 in offline mode, with orange tabs, release and platform cards, and keyboard and mouse controls](docs/assets/tui-dashboard.png)
+![Actual monochrome PTY frames of the Logs and Settings dashboard tabs with demo fixture metadata](docs/assets/tui-r12-pty.png)
 
-*Historical actual three-tab PTY capture of candidate `a0cdf82`, Linux x64, offline demo; no connected agent, live profile, or production measurements. The publish-only documentation change does not alter the TUI.*
+*Rendered from actual monochrome PTY frames at 96×24 on Linux, using synthetic fixture metadata; no live host, account or production measurement.*
 
 Open `dotrm tui` for Overview, Doctor, Help, Logs and Settings. Switch with **1–5**, **Tab** or a mouse click; scroll with **↑/↓**, PgUp/PgDn or the wheel; quit with **Q**, Esc or Ctrl+C. `dotrm --color never tui` also provides monochrome navigation. The dashboard does not open a listener or tunnel. Logs display bounded, redacted operation metadata; Settings show the optional owner access policy.
 
