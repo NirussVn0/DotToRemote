@@ -63,6 +63,14 @@ impl Probe {
     }
 
     fn start_with_state(workdir: &Path, state_namespace: Option<&str>) -> Self {
+        Self::start_with_policy(workdir, state_namespace, None)
+    }
+
+    fn start_with_policy(
+        workdir: &Path,
+        state_namespace: Option<&str>,
+        policy: Option<&Path>,
+    ) -> Self {
         let config_dir = workdir.join(".state");
         std::fs::create_dir_all(&config_dir).unwrap();
         let config = config_dir.join("config.jsonc");
@@ -76,7 +84,16 @@ impl Probe {
             Err(error) => panic!("create test profile {}: {error}", config.display()),
         }
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_dotrm"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dotrm"));
+        command
+            .env_remove("DOTRM_ACCESS_POLICY")
+            .env_remove("DOTRM_LOCAL_AUDIT");
+        if let Some(path) = policy {
+            command
+                .env("DOTRM_ACCESS_POLICY", path)
+                .env("DOTRM_LOCAL_AUDIT", "1");
+        }
+        let mut child = command
             .arg("--stdio")
             .current_dir(workdir)
             .env("DOTLINK_CONFIG", &config)
@@ -1359,5 +1376,71 @@ fn create_only_binary_publication_is_scoped_and_never_replaces() {
     }
     assert_eq!(std::fs::read(home.join("target.bin")).unwrap(), expected);
     assert!(!private.join("deny.bin").exists());
+    probe.finish();
+}
+
+#[test]
+fn owner_access_window_reloads_and_denies_before_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let owner = temp.path().canonicalize().unwrap();
+    let root = owner.join("project");
+    std::fs::create_dir(&root).unwrap();
+    let policy = owner.join("access.json");
+    let open = json!({
+        "version":1,"paused":false,
+        "windows": (1..=7).map(|weekday| json!({"weekday":weekday,"start":0,"end":1440})).collect::<Vec<_>>()
+    });
+    let save = |value: &Value| std::fs::write(&policy, value.to_string()).unwrap();
+    save(&open);
+    let mut probe = Probe::start_with_policy(&root, None, Some(&policy));
+    let pid = probe.child.id();
+    let initialized = probe.request(&json!({
+        "jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2025-06-18","capabilities":{},
+        "clientInfo":{"name":"access-fixture","version":"1"}}
+    }));
+    assert_eq!(initialized["result"]["serverInfo"]["name"], json!("dotrm"));
+    let path = "fixture-secret-identifier.txt";
+    let marker = "nonlogged-fixture-content";
+    std::fs::write(root.join(path), marker).unwrap();
+    let read = |id| call_request(id, "read", json!({"path":path}));
+    assert!(text_of(&probe.request(&read(2))).contains(marker));
+    let mut paused = open.clone();
+    paused["paused"] = true.into();
+    save(&paused);
+    let denied = probe.request(&read(3));
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("local access window")
+    );
+    let rejected = probe.request(&call_request(
+        4,
+        "write",
+        json!({"path":"blocked.txt","content":"blocked"}),
+    ));
+    assert!(rejected.get("error").is_some());
+    assert!(!root.join("blocked.txt").exists());
+    let audit = root.join(format!(".state/state/abird/dotlink/audit-{pid}.json"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Ok(data) = std::fs::read_to_string(&audit)
+            && data.contains("Denied")
+        {
+            assert!(data.contains("Ok"), "{data}");
+            assert!(!data.contains(path) && !data.contains(marker), "{data}");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing audit snapshot"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    save(&json!({"version":1,"paused":false,"windows":[],"allow_rw":["/"]}));
+    assert!(probe.request(&read(5)).get("error").is_some());
+    save(&open);
+    assert!(text_of(&probe.request(&read(6))).contains(marker));
     probe.finish();
 }

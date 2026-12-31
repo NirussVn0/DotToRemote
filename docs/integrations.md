@@ -87,3 +87,31 @@ bwrite.create_only operation and never overwrites a preexisting file, even
 if the bytes match. If a reply is lost, inspect the destination before
 retrying; the client never retries writes automatically. No credentials,
 automatic execution of downloaded content, or browser automation is included.
+
+## Optional local access window
+
+Set `DOTRM_ACCESS_POLICY` to an absolute, owner-controlled local JSON
+file outside all remotely writable roots. Secure its parents; on
+Windows configure owner-only ACLs before launching the runtime. Without
+that variable, existing behavior is unchanged. A configured missing,
+malformed or unreadable policy denies incoming MCP tool calls, native
+task-result reads and remote task cancellation before dispatch. Already
+admitted operations can finish; this is not a listener shutdown or a
+credential revocation. Host-local runtime controls are unchanged.
+
+```json
+{"version":1,"paused":false,"windows":[{"weekday":1,"start":540,"end":1020}]}
+```
+
+Monday is 1, Sunday is 7. Minutes are UTC from midnight, start inclusive
+and end exclusive. Overnight windows wrap to the next weekday.
+`paused:true` overrides the windows. Preview and print canonical
+portable JSON with `dotrm access-preview /absolute/policy.json`. Only
+the owner applies it by atomically replacing the local policy file
+outside remotely writable roots. No transport credentials, keys,
+identity, paths or grants can be imported through this schema.
+
+For pairing use the existing OAuth flow over TLS or explicitly approved
+SSH stdio with a verified host key. Use `dotrm oauth` to inspect and
+revoke approved clients. Do not expose a public listener or include
+secrets in portable settings.

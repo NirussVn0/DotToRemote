@@ -6,3 +6,5 @@
 - Assign non-overlapping file ownership. Record task, owner, acceptance evidence, blocker and next step in private coordination notes outside the repository. Never publish those notes, logs, credentials or real profiles. Request independent review for trust-boundary changes.
 - Use synthetic fixtures, temporary state, and local-only tests. Do not expose a live tunnel, change host permissions, read user credentials, or activate real integrations as a side effect of a test.
 - On completion, report exact commands and results. Do not claim compatibility, performance, or deployment that has not been verified.
+
+- Keep dashboard state read-only. See [dashboard design](docs/DesignTUI.md) before changing logs, access windows or navigation.
