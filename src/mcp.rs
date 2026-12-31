@@ -1805,6 +1805,12 @@ impl LocalMachine {
         let access = AccessPolicy::resolve(args.access).await?;
         let mut configured_protected = args.protected_paths.clone();
         configured_protected.push(job_root.to_path_buf());
+        if let Some(dir) = crate::access_window::protected_directory()? {
+            if args.allow_shell {
+                anyhow::bail!("configured access window requires shell disabled");
+            }
+            configured_protected.push(dir);
+        }
         #[cfg(target_os = "linux")]
         if args.allow_shell && args.sandbox_shell {
             for private_root in [
@@ -2407,6 +2413,13 @@ impl LocalMachine {
         context: RequestContext<RoleServer>,
         result_budget: Option<usize>,
     ) -> Result<CallToolResponse, McpError> {
+        if !crate::access_window::admission().await {
+            crate::local_audit::emit(&request.name, false, true);
+            return Err(McpError::invalid_request(
+                "MCP dispatch denied by local access window",
+                None,
+            ));
+        }
         if tools::shared_native::is_native(request.name.as_ref()) {
             tools::shared_native::call(self, request, context, result_budget).await
         } else {
@@ -2701,6 +2714,12 @@ impl rmcp::ServerHandler for LocalMachine {
         request: UpdateTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
+        if !crate::access_window::admission().await {
+            return Err(McpError::invalid_request(
+                "MCP task update denied by local access window",
+                None,
+            ));
+        }
         // Shell jobs never enter input_required. Validate the shared task id so
         // unknown-task behavior stays precise, then reject an update that has no
         // outstanding server request instead of silently accepting unused input.

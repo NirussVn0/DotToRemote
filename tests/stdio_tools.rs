@@ -1386,7 +1386,11 @@ fn owner_access_window_reloads_and_denies_before_dispatch() {
     let owner = temp.path().canonicalize().unwrap();
     let root = owner.join("project");
     std::fs::create_dir(&root).unwrap();
-    let policy = owner.join("access.json");
+    use std::os::unix::fs::PermissionsExt as _;
+    let private = root.join(".state/state/abird/dotlink/access-policy-v1");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let policy = private.join("policy.json");
     let open = json!({
         "version":1,"paused":false,
         "windows": (1..=7).map(|weekday| json!({"weekday":weekday,"start":0,"end":1440})).collect::<Vec<_>>()
@@ -1406,6 +1410,19 @@ fn owner_access_window_reloads_and_denies_before_dispatch() {
     std::fs::write(root.join(path), marker).unwrap();
     let read = |id| call_request(id, "read", json!({"path":path}));
     assert!(text_of(&probe.request(&read(2))).contains(marker));
+    let tamper = probe.request(&call_request(
+        20,
+        "write",
+        json!({
+            "path":".state/state/abird/dotlink/access-policy-v1/policy.json",
+            "content":"tampered"
+        }),
+    ));
+    assert!(
+        tamper.get("error").is_some() || tamper["result"]["isError"] == true,
+        "{tamper}"
+    );
+    assert_eq!(std::fs::read_to_string(&policy).unwrap(), open.to_string());
     let mut paused = open.clone();
     paused["paused"] = true.into();
     save(&paused);

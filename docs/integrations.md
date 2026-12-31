@@ -90,13 +90,18 @@ automatic execution of downloaded content, or browser automation is included.
 
 ## Optional local access window
 
-Set `DOTRM_ACCESS_POLICY` to an absolute, owner-controlled local JSON
-file outside all remotely writable roots. Secure its parents. This
+Set `DOTRM_ACCESS_POLICY` to the canonical absolute path
+`$XDG_STATE_HOME/abird/dotlink/access-policy-v1/policy.json` (the default
+state root is `~/.local/state`). Create its owner-only directory with mode
+0700. The MCP runtime blocks access to the policy directory even if the
+profile allows a containing root, and refuses shell-enabled profiles
+with a configured window. Do not expose private state via other services. This
 policy is supported on Unix only: a configured policy fails closed on
 Windows until native ACL verification is available. Without
 that variable, existing behavior is unchanged. A configured missing,
 malformed or unreadable policy denies incoming MCP tool calls, native
-task-result reads and remote task cancellation before dispatch. Already
+task result reads, updates and cancellation before dispatch. A queued
+ordinary tool call is checked again when it reaches dispatch. Already
 admitted operations can finish; this is not a listener shutdown or a
 credential revocation. Host-local runtime controls are unchanged.
 

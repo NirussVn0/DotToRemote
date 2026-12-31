@@ -93,12 +93,37 @@ fn allowed(p: &Policy, now: DateTime<Utc>) -> bool {
             }
         })
 }
+/// The runtime guards the whole private policy directory, not just its file.
+pub(crate) fn protected_directory() -> Result<Option<std::path::PathBuf>> {
+    let Some(path) = std::env::var_os(ENV) else {
+        return Ok(None);
+    };
+    if cfg!(windows) {
+        return Ok(None);
+    }
+    let dir = crate::private_state::state_dir()?.join("access-policy-v1");
+    if Path::new(&path) != dir.join("policy.json") || dir.canonicalize()? != dir {
+        bail!("access policy must be in the canonical private Dotlink access-policy-v1 directory");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let md = std::fs::symlink_metadata(&dir)?;
+        // SAFETY: geteuid has no arguments or side effects.
+        if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } || md.mode() & 0o077 != 0 {
+            bail!("access policy directory must be owned by this user and private");
+        }
+    }
+    Ok(Some(dir))
+}
+
 pub(crate) async fn admission() -> bool {
     let Some(path) = std::env::var_os(ENV) else {
         return true;
     };
     tokio::task::spawn_blocking(move || {
-        load(Path::new(&path)).is_ok_and(|p| allowed(&p, Utc::now()))
+        protected_directory().is_ok_and(|dir| dir.is_some())
+            && load(Path::new(&path)).is_ok_and(|p| allowed(&p, Utc::now()))
     })
     .await
     .unwrap_or(false)
