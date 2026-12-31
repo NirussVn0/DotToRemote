@@ -84,7 +84,11 @@ file and 64 KiB raw or the smaller peer response ceiling; partial pulls are
 refused. Receipts contain size and SHA-256; push hashes submitted bytes,
 not a separate remote readback. Pull hashes received bytes. Push requires an advertised
 bwrite.create_only operation and never overwrites a preexisting file, even
-if the bytes match. If a reply is lost, inspect the destination before
+if the bytes match. `create_only` is an optional Dotlink host projection
+extension of AW's canonical `bwrite` schema; omit it or pass boolean false
+to keep the existing replacement behavior, and nonboolean values are
+rejected before mutation. All other schema fields, metadata and authority
+checks remain unchanged. If a reply is lost, inspect the destination before
 retrying; the client never retries writes automatically. No credentials,
 automatic execution of downloaded content, or browser automation is included.
 

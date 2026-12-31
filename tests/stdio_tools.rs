@@ -1376,6 +1376,55 @@ fn create_only_binary_publication_is_scoped_and_never_replaces() {
     }
     assert_eq!(std::fs::read(home.join("target.bin")).unwrap(), expected);
     assert!(!private.join("deny.bin").exists());
+
+    // Missing and explicit false retain AW's legacy replacement behavior.
+    for (id, args, want) in [
+        (
+            8,
+            json!({"path":"target.bin","data":"1234","encoding":"hex"}),
+            [0x12, 0x34],
+        ),
+        (
+            9,
+            json!({"path":"target.bin","data":"5678","encoding":"hex","create_only":false}),
+            [0x56, 0x78],
+        ),
+    ] {
+        let accepted = probe.request(&call_request(id, "bwrite", args));
+        assert!(
+            accepted.get("error").is_none() && accepted["result"]["isError"] != true,
+            "{accepted}"
+        );
+        assert_eq!(std::fs::read(home.join("target.bin")).unwrap(), want);
+    }
+    for (offset, invalid) in [json!("true"), json!(1), Value::Null]
+        .into_iter()
+        .enumerate()
+    {
+        let rejected = probe.request(&call_request(
+            10 + offset as u64,
+            "bwrite",
+            json!({"path":"target.bin","data":"0000","encoding":"hex","create_only":invalid}),
+        ));
+        assert!(
+            rejected["result"]["isError"] == true || rejected.get("error").is_some(),
+            "{rejected}"
+        );
+        assert_eq!(
+            std::fs::read(home.join("target.bin")).unwrap(),
+            [0x56, 0x78]
+        );
+    }
+    let denied = probe.request(&call_request(
+        13,
+        "bwrite",
+        json!({"path":"../private/deny.bin","data":"0000","encoding":"hex","create_only":false}),
+    ));
+    assert!(
+        denied["result"]["isError"] == true || denied.get("error").is_some(),
+        "{denied}"
+    );
+    assert!(!private.join("deny.bin").exists());
     probe.finish();
 }
 

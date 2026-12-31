@@ -131,6 +131,8 @@ pub(crate) fn projected_tool(core: CoreTool, toolset: &Toolset) -> Tool {
         .as_object()
         .cloned()
         .expect("canonical tool schema is an object");
+    // Host-only optional create semantics: the linked AW engine keeps its
+    // canonical bwrite contract. All other projected fields remain unchanged.
     if core == CoreTool::Bwrite
         && let Some(properties) = parameters
             .get_mut("properties")
@@ -148,6 +150,29 @@ pub(crate) fn projected_tool(core: CoreTool, toolset: &Toolset) -> Tool {
     )
     .with_title(descriptor.title.clone())
     .with_annotations(annotation(action, descriptor.title))
+}
+
+/// Test expectation, independent of production's projection code. Preserve
+/// the complete linked AW schema, with exactly one optional host property.
+#[cfg(test)]
+pub(super) fn expected_host_schema(core: CoreTool, mut canonical: Value) -> Value {
+    if core == CoreTool::Bwrite {
+        let properties = canonical["properties"]
+            .as_object_mut()
+            .expect("AW properties");
+        assert!(properties.insert("create_only".into(), serde_json::json!({
+            "type": "boolean",
+            "description": "Atomically create an absent file; never replace an existing entry"
+        })).is_none(), "linked AW already owns create_only");
+        assert!(
+            !canonical["required"]
+                .as_array()
+                .expect("AW required properties")
+                .iter()
+                .any(|key| key == "create_only")
+        );
+    }
+    canonical
 }
 
 /// Apply shared metadata to host-owned non-filesystem operations after the
@@ -998,7 +1023,7 @@ mod tests {
             let canonical = toolset.filesystem_descriptor(core).unwrap();
             assert_eq!(
                 serde_json::Value::Object(projected.input_schema.as_ref().clone()),
-                canonical.parameters,
+                expected_host_schema(core, canonical.parameters),
                 "{}",
                 core.name()
             );
