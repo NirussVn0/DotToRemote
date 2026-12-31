@@ -299,12 +299,10 @@ impl Layout {
                 format!("[{marker}{number} {}]", page.title())
             } else if inner >= 25 {
                 format!("[{marker}{number}]")
+            } else if page == selected {
+                format!(">{number}")
             } else {
-                if page == selected {
-                    format!(">{number}")
-                } else {
-                    number.to_string()
-                }
+                number.to_string()
             };
             let start = cursor;
             cursor += label.len() + 1;
