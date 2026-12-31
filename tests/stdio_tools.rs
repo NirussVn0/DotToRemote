@@ -1319,7 +1319,6 @@ fn stdio_grep_context_and_graph_parity_use_the_shared_contract() {
     probe.finish();
 }
 
-#[cfg(unix)]
 #[test]
 fn create_only_binary_publication_is_scoped_and_never_replaces() {
     let temp = tempfile::tempdir().unwrap();
@@ -1380,6 +1379,7 @@ fn create_only_binary_publication_is_scoped_and_never_replaces() {
     probe.finish();
 }
 
+#[cfg(unix)]
 #[test]
 fn owner_access_window_reloads_and_denies_before_dispatch() {
     let temp = tempfile::tempdir().unwrap();
