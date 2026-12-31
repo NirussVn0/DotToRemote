@@ -10,7 +10,7 @@ For live diagnostics, launch the authorized runtime with
 `DOTRM_LOCAL_AUDIT=1`. Run the dashboard under the same account and XDG
 state root, with `DOTRM_AUDIT_PID` set to the runtime PID. The worker
 publishes the most recent 64 events in a private `audit-<PID>.json`
-snapshot under the Dotlink state directory. Only fixed outcome labels,
+snapshot under the Dotlink state directory. Press p to pause/follow and f to filter failures. Only fixed outcome labels,
 timestamps and a known-operation flag enter this file; arguments, paths,
 payloads, responses and credentials do not. Queue overflow and write
 failures can drop events. This is not a compliance log or a liveness

@@ -245,7 +245,9 @@ def run(binary):
         audit_root = Path(home) / ".local/state/abird/dotlink"
         audit_root.mkdir(parents=True)
         audit = audit_root / "audit-42.json"
-        policy = Path(home) / "policy.json"
+        policy_dir = audit_root / "access-policy-v1"
+        policy_dir.mkdir(mode=0o700)
+        policy = policy_dir / "policy.json"
         policy.write_text('{"version":1,"paused":true,"windows":[]}')
         audit.write_text('[{"at":0,"known":true,"outcome":"Ok","text":"hostile-marker"}]')
         with start(binary, home, "--no-color", extra_env={
@@ -257,6 +259,9 @@ def run(binary):
             require(b"hostile-marker" not in tui.output, "untrusted audit fields were rendered")
             audit.write_text('[{"at":0,"known":true,"outcome":"Ok"}]')
             tui.wait("live audit refresh", lambda rows: any("00:00:00 UTC" in r for r in rows))
+            tui.wait("paused log view", lambda rows: any("Paused" in r for r in rows), tui.send(b"p"))
+            tui.wait("filtered log view", lambda rows: any("No matching events" in r for r in rows),
+                     tui.send(b"f"))
             tui.wait("access settings", lambda rows: any("paused by owner" in r for r in rows),
                      tui.send(b"5"))
             tui.quit(b"q")

@@ -112,9 +112,12 @@ credential revocation. Host-local runtime controls are unchanged.
 Monday is 1, Sunday is 7. Minutes are UTC from midnight, start inclusive
 and end exclusive. Overnight windows wrap to the next weekday.
 `paused:true` overrides the windows. Preview and print canonical
-portable JSON with `dotrm access-preview /absolute/policy.json`. Only
-the owner applies it by atomically replacing the local policy file
-outside remotely writable roots. No transport credentials, keys,
+portable JSON with `dotrm access-preview /absolute/policy.json`. With the same environment, use
+`dotrm access-export > backup.json` to save portable settings and
+`dotrm access-apply /absolute/reviewed.json` to explicitly apply a
+validated replacement atomically in the protected directory. To roll
+back, apply the saved backup. Run these commands directly as the local
+owner. No transport credentials, keys,
 identity, paths or grants can be imported through this schema.
 
 For pairing use the existing OAuth flow over TLS or explicitly approved

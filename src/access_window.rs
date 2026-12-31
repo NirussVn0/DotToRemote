@@ -131,6 +131,7 @@ pub(crate) async fn admission() -> bool {
 pub(crate) fn summary() -> &'static str {
     match std::env::var_os(ENV) {
         None => "Access window: not configured (normal permissions apply)",
+        Some(_) if protected_directory().is_err() => "Access window: invalid; calls denied",
         Some(path) => match load(Path::new(&path)) {
             Ok(p) if p.paused => "Access window: paused by owner",
             Ok(p) if allowed(&p, Utc::now()) => "Access window: open (UTC)",
@@ -141,6 +142,22 @@ pub(crate) fn summary() -> &'static str {
 }
 pub(crate) fn preview(path: &Path) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&load(path)?)?);
+    Ok(())
+}
+
+pub(crate) fn export() -> Result<()> {
+    let dir = protected_directory()?
+        .ok_or_else(|| anyhow::anyhow!("no supported private access policy configured"))?;
+    preview(&dir.join("policy.json"))
+}
+
+pub(crate) fn apply(source: &Path) -> Result<()> {
+    let dir = protected_directory()?
+        .ok_or_else(|| anyhow::anyhow!("no supported private access policy configured"))?;
+    let candidate = load(source)?;
+    let bytes = serde_json::to_vec_pretty(&candidate)?;
+    crate::private_state::write_durable(&dir.join("policy.json"), &bytes)?;
+    println!("Applied local UTC access policy; grants and credentials unchanged.");
     Ok(())
 }
 

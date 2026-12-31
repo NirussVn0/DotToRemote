@@ -232,6 +232,9 @@ enum Action {
 struct View {
     page: Page,
     scroll: usize,
+    log_paused: bool,
+    log_errors: bool,
+    log_lines: Vec<String>,
 }
 
 // Use an ASCII grid for borders and hit-testing, plus single-cell, non-emoji
@@ -399,6 +402,15 @@ impl View {
             Char('3') => self.select(Page::Help),
             Char('4') => self.select(Page::Logs),
             Char('5') => self.select(Page::Settings),
+            Char('p') if self.page == Page::Logs => {
+                self.log_paused = !self.log_paused;
+                Action::Redraw
+            }
+            Char('f') if self.page == Page::Logs => {
+                self.log_errors = !self.log_errors;
+                self.scroll = 0;
+                Action::Redraw
+            }
             Up => self.scroll_to(self.scroll.saturating_sub(1), frame),
             Down => self.scroll_to(self.scroll.saturating_add(1), frame),
             PageUp => self.scroll_to(self.scroll.saturating_sub(frame.layout.body_rows()), frame),
@@ -466,7 +478,10 @@ impl View {
             Row::Border,
         ]);
 
-        let body = content(self.page, report, inner, mouse);
+        if self.page == Page::Logs && !self.log_paused {
+            self.log_lines = crate::local_audit::lines();
+        }
+        let body = content(self, report, inner, mouse);
         let visible = layout.body_rows();
         frame.max_scroll = body.len().saturating_sub(visible);
         self.scroll = self.scroll.min(frame.max_scroll);
@@ -496,7 +511,8 @@ impl View {
     }
 }
 
-fn content(page: Page, report: DoctorReport, width: usize, mouse: bool) -> Vec<Row> {
+fn content(view: &View, report: DoctorReport, width: usize, mouse: bool) -> Vec<Row> {
+    let page = view.page;
     let mut out = vec![Row::heading(clip(
         &page.title().to_ascii_uppercase(),
         width,
@@ -548,15 +564,37 @@ fn content(page: Page, report: DoctorReport, width: usize, mouse: bool) -> Vec<R
         }
         Page::Logs => {
             append_text(&mut out, "Local metadata only · newest first", width);
-            for line in crate::local_audit::lines() {
-                append_text(&mut out, &line, width);
+            let mode = if view.log_paused {
+                "Paused"
+            } else {
+                "Following"
+            };
+            let filter = if view.log_errors {
+                "failures only"
+            } else {
+                "all events"
+            };
+            append_text(
+                &mut out,
+                &format!("{mode} · {filter} | p Pause / f Filter"),
+                width,
+            );
+            let mut count = 0;
+            for line in &view.log_lines {
+                if !view.log_errors || !line.ends_with("| ok") {
+                    append_text(&mut out, line, width);
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                append_text(&mut out, "No matching events", width);
             }
         }
         Page::Settings => {
             append_text(&mut out, crate::access_window::summary(), width);
             append_text(
                 &mut out,
-                "Owner CLI: dotrm access-preview /absolute/policy.json",
+                "Owner CLI: dotrm access-preview / access-export / access-apply",
                 width,
             );
             append_text(
@@ -764,7 +802,7 @@ fn event_loop(
     let mut frame = view.frame(cols, rows, report, mouse);
     draw(output, &frame, accent)?;
     loop {
-        if matches!(view.page, Page::Logs | Page::Settings)
+        if (view.page == Page::Settings || (view.page == Page::Logs && !view.log_paused))
             && !event::poll(std::time::Duration::from_millis(500))?
         {
             let updated = view.frame(cols, rows, report, mouse);
@@ -970,6 +1008,7 @@ mod tests {
         let mut view = View {
             page: Page::Help,
             scroll: 0,
+            ..View::default()
         };
         let frame = view.frame(64, 10, OFFLINE_DOCTOR, true);
         assert_eq!(

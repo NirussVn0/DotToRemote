@@ -988,6 +988,8 @@ fn main() -> ExitCode {
             tui::run(OFFLINE_DOCTOR, no_color)
         }
         Some(Command::AccessPreview { file }) => access_window::preview(file),
+        Some(Command::AccessExport) => access_window::export(),
+        Some(Command::AccessApply { file }) => access_window::apply(file),
         Some(Command::Plugin { registry, command }) => plugins::run(registry, command),
         _ => tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -1268,6 +1270,8 @@ async fn run_command(command: &Command, color: bool) -> Result<()> {
     match command {
         Command::Doctor { json } => print_doctor(*json)?,
         Command::AccessPreview { file } => access_window::preview(file)?,
+        Command::AccessExport => access_window::export()?,
+        Command::AccessApply { file } => access_window::apply(file)?,
         Command::Tui { no_color } => tui::run(OFFLINE_DOCTOR, *no_color)?,
         Command::Plugin { registry, command } => plugins::run(registry, command)?,
         Command::Profile { command } => match command {
