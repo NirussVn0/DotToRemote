@@ -1,3 +1,4 @@
+mod access_window;
 mod backoff;
 mod blocking;
 mod bounded;
@@ -9,6 +10,7 @@ mod hardware;
 mod host_services;
 mod jobs;
 mod limits;
+mod local_audit;
 mod logging;
 mod mcp;
 mod oauth;
@@ -510,6 +512,8 @@ enum Command {
         #[arg(long)]
         no_color: bool,
     },
+    /// Validate and print portable UTC access settings without applying them.
+    AccessPreview { file: PathBuf },
     /// Manage local declarative plugins without starting a runtime.
     Plugin {
         /// Dedicated local directory; the parent must already exist.
@@ -979,6 +983,7 @@ fn main() -> ExitCode {
             let no_color = *no_color || args.color == Some(ColorMode::Never);
             tui::run(OFFLINE_DOCTOR, no_color)
         }
+        Some(Command::AccessPreview { file }) => access_window::preview(file),
         Some(Command::Plugin { registry, command }) => plugins::run(registry, command),
         _ => tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -1258,6 +1263,7 @@ fn print_doctor(json: bool) -> Result<()> {
 async fn run_command(command: &Command, color: bool) -> Result<()> {
     match command {
         Command::Doctor { json } => print_doctor(*json)?,
+        Command::AccessPreview { file } => access_window::preview(file)?,
         Command::Tui { no_color } => tui::run(OFFLINE_DOCTOR, *no_color)?,
         Command::Plugin { registry, command } => plugins::run(registry, command)?,
         Command::Profile { command } => match command {
