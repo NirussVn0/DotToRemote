@@ -1301,3 +1301,63 @@ fn stdio_grep_context_and_graph_parity_use_the_shared_contract() {
     assert_eq!(invalid_graph["result"]["isError"], true, "{invalid_graph}");
     probe.finish();
 }
+
+#[test]
+fn create_only_binary_publication_is_scoped_and_never_replaces() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("fixture");
+    std::fs::create_dir(&home).unwrap();
+    let private = root.join("private");
+    std::fs::create_dir(&private).unwrap();
+    let config_dir = home.join(".state");
+    std::fs::create_dir(&config_dir).unwrap();
+    let mut config: Value = serde_json::from_str(&config_json()).unwrap();
+    config["permissions"]["default_allow"] = json!(false);
+    config["permissions"]["allow_rw"] = json!([home]);
+    std::fs::write(config_dir.join("config.jsonc"), config.to_string()).unwrap();
+    let mut probe = Probe::start(&home);
+    probe.request(&initialize_request(1));
+    let listed = probe.request(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    assert!(
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "bwrite"
+                && tool["inputSchema"]["properties"]["create_only"]["type"] == "boolean")
+    );
+    let req = |id, path: &str, data: &str| {
+        call_request(
+            id,
+            "bwrite",
+            json!({"path":path,"data":data,"encoding":"hex","create_only":true}),
+        )
+    };
+    probe.send(&req(3, "target.bin", "00ff"));
+    probe.send(&req(4, "target.bin", "ff00"));
+    let a = probe.response(&json!(3));
+    let b = probe.response(&json!(4));
+    let a_ok = a["result"]["isError"] != true && a.get("error").is_none();
+    let b_ok = b["result"]["isError"] != true && b.get("error").is_none();
+    assert_ne!(
+        a_ok, b_ok,
+        "expected exactly one successful creation: {a} / {b}"
+    );
+    let expected = if a_ok { [0, 255] } else { [255, 0] };
+    assert_eq!(std::fs::read(home.join("target.bin")).unwrap(), expected);
+    for (id, path, data) in [
+        (5, "target.bin", if a_ok { "00ff" } else { "ff00" }),
+        (6, "target.bin", "abab"),
+        (7, "../private/deny.bin", "abab"),
+    ] {
+        let rejected = probe.request(&req(id, path, data));
+        assert!(
+            rejected["result"]["isError"] == true || rejected.get("error").is_some(),
+            "{rejected}"
+        );
+    }
+    assert_eq!(std::fs::read(home.join("target.bin")).unwrap(), expected);
+    assert!(!private.join("deny.bin").exists());
+    probe.finish();
+}

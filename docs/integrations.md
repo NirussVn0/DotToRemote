@@ -39,3 +39,45 @@ Events mechanism](https://developers.openai.com/plugins/build/mcp-events)
 uses an explicit subscription on eligible surfaces. A webhook acceptance
 does not prove the Dot acted. This simulation does not register an event,
 open a listener or tunnel, or prove that a live ChatGPT Dot can connect.
+
+## Project-scoped exchange
+
+The optional Python 3.10+ client uses the existing stdio MCP transport, not
+a new service or ChatGPT connector. Create an owner-controlled registry
+outside every shared workspace. Register a separate authorized host profile
+and non-overlapping local workspace per alias. Registry argv is trusted
+configuration: never import it from a peer, agent, or project file.
+
+~~~json
+{
+  "demo": {
+    "argv": ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "verified-host", "dotrm --profile demo --stdio --no-http --no-tunnel --deny-shell --deny-network"],
+    "workspace": "/absolute/local/demo"
+  }
+}
+~~~
+
+Verify the SSH host key and establish authentication separately. Set the
+server working directory to the intended project, choose
+default_allow=false, grant only its root and disable shell/network tools.
+The client chooses an alias, not authority or a live Dot identity. For a
+local fixture the argv can launch a trusted wrapper with scoped settings.
+
+~~~sh
+python3 scripts/project_exchange.py --config /private/projects.json list
+python3 scripts/project_exchange.py --config /private/projects.json pull demo src/input.bin input.bin
+# Run an independently selected local test/browser check.
+python3 scripts/project_exchange.py --config /private/projects.json push demo reports/result.bin result.bin
+~~~
+
+Use an owner-controlled local directory not writable by other principals.
+The local name is a sole filename and pull creates it without overwrite.
+Remote paths are relative, without hidden or parent-traversal components.
+The descriptor-scoped server policy remains authoritative, including its
+existing treatment of in-scope read aliases. A request is bounded to one
+file and 64 KiB raw or the smaller peer response ceiling; partial pulls are
+refused. Receipts contain size and SHA-256. Push requires an advertised
+bwrite.create_only operation and never overwrites a preexisting file, even
+if the bytes match. If a reply is lost, inspect the destination before
+retrying; the client never retries writes automatically. No credentials,
+automatic execution of downloaded content, or browser automation is included.
