@@ -177,16 +177,26 @@ enum Page {
     Overview,
     Doctor,
     Help,
+    Logs,
+    Settings,
 }
 
 impl Page {
-    const ALL: [Self; 3] = [Self::Overview, Self::Doctor, Self::Help];
+    const ALL: [Self; 5] = [
+        Self::Overview,
+        Self::Doctor,
+        Self::Help,
+        Self::Logs,
+        Self::Settings,
+    ];
 
     fn title(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
             Self::Doctor => "Doctor",
             Self::Help => "Help",
+            Self::Logs => "Logs",
+            Self::Settings => "Settings",
         }
     }
 
@@ -194,13 +204,17 @@ impl Page {
         match self {
             Self::Overview => Self::Doctor,
             Self::Doctor => Self::Help,
-            Self::Help => Self::Overview,
+            Self::Help => Self::Logs,
+            Self::Logs => Self::Settings,
+            Self::Settings => Self::Overview,
         }
     }
 
     fn previous(self) -> Self {
         match self {
-            Self::Overview => Self::Help,
+            Self::Overview => Self::Settings,
+            Self::Settings => Self::Logs,
+            Self::Logs => Self::Help,
             Self::Doctor => Self::Overview,
             Self::Help => Self::Doctor,
         }
@@ -218,6 +232,9 @@ enum Action {
 struct View {
     page: Page,
     scroll: usize,
+    log_paused: bool,
+    log_errors: bool,
+    log_lines: Vec<String>,
 }
 
 // Use an ASCII grid for borders and hit-testing, plus single-cell, non-emoji
@@ -266,7 +283,7 @@ impl Layout {
             && (BODY_TOP..BODY_TOP + self.body_rows()).contains(&row)
     }
 
-    fn tabs(&self, selected: Page) -> [Tab; 3] {
+    fn tabs(&self, selected: Page) -> [Tab; 5] {
         let inner = self.inner_width();
         let mut cursor = GUTTER;
         Page::ALL.map(|page| {
@@ -274,14 +291,18 @@ impl Layout {
                 Page::Overview => 1,
                 Page::Doctor => 2,
                 Page::Help => 3,
+                Page::Logs => 4,
+                Page::Settings => 5,
             };
             let marker = if page == selected { '>' } else { ' ' };
-            let label = if inner >= 35 {
+            let label = if inner >= 63 || (inner >= 45 && number <= 3) {
                 format!("[{marker}{number} {}]", page.title())
-            } else if inner >= 14 {
+            } else if inner >= 25 {
                 format!("[{marker}{number}]")
+            } else if page == selected {
+                format!(">{number}")
             } else {
-                format!("{marker}{number}")
+                number.to_string()
             };
             let start = cursor;
             cursor += label.len() + 1;
@@ -295,6 +316,7 @@ impl Layout {
     }
 }
 
+#[derive(PartialEq)]
 enum Row {
     Border,
     Tabs,
@@ -321,7 +343,7 @@ impl Row {
 struct Frame {
     layout: Layout,
     rows: Vec<Row>,
-    tabs: Option<[Tab; 3]>,
+    tabs: Option<[Tab; 5]>,
     max_scroll: usize,
 }
 
@@ -376,6 +398,17 @@ impl View {
             Char('1') => self.select(Page::Overview),
             Char('2') => self.select(Page::Doctor),
             Char('3') => self.select(Page::Help),
+            Char('4') => self.select(Page::Logs),
+            Char('5') => self.select(Page::Settings),
+            Char('p') if self.page == Page::Logs => {
+                self.log_paused = !self.log_paused;
+                Action::Redraw
+            }
+            Char('f') if self.page == Page::Logs => {
+                self.log_errors = !self.log_errors;
+                self.scroll = 0;
+                Action::Redraw
+            }
             Up => self.scroll_to(self.scroll.saturating_sub(1), frame),
             Down => self.scroll_to(self.scroll.saturating_add(1), frame),
             PageUp => self.scroll_to(self.scroll.saturating_sub(frame.layout.body_rows()), frame),
@@ -443,7 +476,10 @@ impl View {
             Row::Border,
         ]);
 
-        let body = content(self.page, report, inner, mouse);
+        if self.page == Page::Logs && !self.log_paused {
+            self.log_lines = crate::local_audit::lines();
+        }
+        let body = content(self, report, inner, mouse);
         let visible = layout.body_rows();
         frame.max_scroll = body.len().saturating_sub(visible);
         self.scroll = self.scroll.min(frame.max_scroll);
@@ -454,13 +490,13 @@ impl View {
                 .take(visible),
         );
         let hints = if mouse && layout.width >= 75 {
-            "q Quit   1-3 / Tab / Click: panel   Up/Down / Wheel: scroll"
+            "q Quit   1-5 / Tab / Click: panel   Up/Down / Wheel: scroll"
         } else if mouse && layout.width >= 45 {
-            "q Quit   1-3 / Click: panel   Wheel: scroll"
+            "q Quit   1-5 / Click: panel   Wheel: scroll"
         } else if layout.width >= 36 {
-            "q Quit   1-3 Tabs   Up/Down Scroll"
+            "q Quit   1-5 Tabs   Up/Down Scroll"
         } else {
-            "q Quit | 1-3 Tabs"
+            "q Quit | 1-5 Tabs"
         };
         let footer = if frame.max_scroll > 0 {
             let position = format!("{}/{}", self.scroll + 1, frame.max_scroll + 1);
@@ -473,7 +509,8 @@ impl View {
     }
 }
 
-fn content(page: Page, report: DoctorReport, width: usize, mouse: bool) -> Vec<Row> {
+fn content(view: &View, report: DoctorReport, width: usize, mouse: bool) -> Vec<Row> {
+    let page = view.page;
     let mut out = vec![Row::heading(clip(
         &page.title().to_ascii_uppercase(),
         width,
@@ -523,10 +560,51 @@ fn content(page: Page, report: DoctorReport, width: usize, mouse: bool) -> Vec<R
             out.push(Row::panel(""));
             append_text(&mut out, "For scripts: dotrm doctor --json", width);
         }
+        Page::Logs => {
+            append_text(&mut out, "Local metadata only · newest first", width);
+            let mode = if view.log_paused {
+                "Paused"
+            } else {
+                "Following"
+            };
+            let filter = if view.log_errors {
+                "failures only"
+            } else {
+                "all events"
+            };
+            append_text(
+                &mut out,
+                &format!("{mode} · {filter} | p Pause / f Filter"),
+                width,
+            );
+            let mut count = 0;
+            for line in &view.log_lines {
+                if !view.log_errors || !line.ends_with("| ok") {
+                    append_text(&mut out, line, width);
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                append_text(&mut out, "No matching events", width);
+            }
+        }
+        Page::Settings => {
+            append_text(&mut out, crate::access_window::summary(), width);
+            append_text(
+                &mut out,
+                "Owner CLI: dotrm access-preview / access-export / access-apply",
+                width,
+            );
+            append_text(
+                &mut out,
+                "This dashboard does not change permissions or credentials.",
+                width,
+            );
+        }
         Page::Help => {
             out.push(Row::heading(clip("⌘ NAVIGATION", width)));
             for hint in [
-                "1 / 2 / 3: Overview / Doctor / Help",
+                "1–5: Overview / Doctor / Help / Logs / Settings",
                 "Tab or Right: next panel",
                 "Shift+Tab or Left: previous panel",
                 "Up / Down: scroll one row",
@@ -722,6 +800,16 @@ fn event_loop(
     let mut frame = view.frame(cols, rows, report, mouse);
     draw(output, &frame, accent)?;
     loop {
+        if (view.page == Page::Settings || (view.page == Page::Logs && !view.log_paused))
+            && !event::poll(std::time::Duration::from_millis(500))?
+        {
+            let updated = view.frame(cols, rows, report, mouse);
+            if updated.rows != frame.rows {
+                frame = updated;
+                draw(output, &frame, accent)?;
+            }
+            continue;
+        }
         let action = match event::read()? {
             Event::Key(key) => view.key(key, &frame),
             Event::Mouse(pointer) if mouse => view.mouse(pointer, &frame),
@@ -918,6 +1006,7 @@ mod tests {
         let mut view = View {
             page: Page::Help,
             scroll: 0,
+            ..View::default()
         };
         let frame = view.frame(64, 10, OFFLINE_DOCTOR, true);
         assert_eq!(

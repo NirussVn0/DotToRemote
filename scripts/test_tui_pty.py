@@ -163,7 +163,7 @@ def set_size(slave, width, height):
 
 
 @contextmanager
-def start(binary, temporary_home, *args):
+def start(binary, temporary_home, *args, extra_env=None):
     master, slave = os.openpty()
     try:
         set_size(slave, 96, 24)
@@ -174,7 +174,7 @@ def start(binary, temporary_home, *args):
             stdout=slave,
             stderr=slave,
             cwd=temporary_home,
-            env={"HOME": temporary_home, "TERM": "xterm-256color"},
+            env={"HOME": temporary_home, "TERM": "xterm-256color", **(extra_env or {})},
             start_new_session=True,
         ) as child:
             try:
@@ -241,6 +241,31 @@ def run(binary):
             tui.assert_entered_modes()
             tui.quit(b"\x03")
             require(COLOR_SGR.search(tui.output) is not None, "default dashboard was not colored")
+
+        audit_root = Path(home) / ".local/state/abird/dotlink"
+        audit_root.mkdir(parents=True)
+        audit = audit_root / "audit-42.json"
+        policy_dir = audit_root / "access-policy-v1"
+        policy_dir.mkdir(mode=0o700)
+        policy = policy_dir / "policy.json"
+        policy.write_text('{"version":1,"paused":true,"windows":[]}')
+        audit.write_text('[{"at":0,"known":true,"outcome":"Ok","text":"hostile-marker"}]')
+        with start(binary, home, "--no-color", extra_env={
+            "DOTRM_AUDIT_PID":"42", "DOTRM_ACCESS_POLICY":str(policy)
+        }) as tui:
+            tui.panel("Overview")
+            tui.wait("redacted malformed audit", lambda rows: any("No local snapshot" in r for r in rows),
+                     tui.send(b"4"))
+            require(b"hostile-marker" not in tui.output, "untrusted audit fields were rendered")
+            audit.write_text('[{"at":0,"known":true,"outcome":"Ok"}]')
+            tui.wait("live audit refresh", lambda rows: any("00:00:00 UTC" in r for r in rows))
+            tui.wait("paused log view", lambda rows: any("Paused" in r for r in rows), tui.send(b"p"))
+            tui.wait("filtered log view", lambda rows: any("No matching events" in r for r in rows),
+                     tui.send(b"f"))
+            tui.wait("access settings", lambda rows: any("paused by owner" in r for r in rows),
+                     tui.send(b"5"))
+            tui.quit(b"q")
+
 
 
 def main():

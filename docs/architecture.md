@@ -13,3 +13,10 @@
 3. Start with a read-only capability directory. Authorize every lookup, including jobs and their results. Never add new transport reachability just to achieve concurrent reads.
 4. Introduce durable task ownership, scoped revision checks and write coordination only after isolation tests. Use independent reads, per-project coordination for conflicting writes, and bounded error/output handling.
 5. Put CLI/TUI and plugin manifests above that same policy. Neither interfaces nor plugin declarations constitute security checks.
+
+## Optional local operator controls
+
+The access window checks MCP admission independently of authentication,
+project scope and tool policy. Read-only local dashboard snapshots cannot
+authorize operations. See [Dashboard design](DesignTUI.md) and
+[Integration setup](integrations.md).

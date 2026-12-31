@@ -126,11 +126,23 @@ pub(crate) fn projected_tool(core: CoreTool, toolset: &Toolset) -> Tool {
         .filesystem_descriptor(core)
         .expect("dotlink canonical filesystem tool is enabled");
     let action = aw_tools::filesystem::schema::spec(core, toolset.schema_caps()).action;
-    let parameters = descriptor
+    let mut parameters = descriptor
         .parameters
         .as_object()
         .cloned()
         .expect("canonical tool schema is an object");
+    // Host-only optional create semantics: the linked AW engine keeps its
+    // canonical bwrite contract. All other projected fields remain unchanged.
+    if core == CoreTool::Bwrite
+        && let Some(properties) = parameters
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+    {
+        properties.insert(
+            "create_only".into(),
+            serde_json::json!({"type":"boolean","description":"Atomically create an absent file; never replace an existing entry"}),
+        );
+    }
     Tool::new(
         descriptor.name,
         descriptor.description,
@@ -138,6 +150,29 @@ pub(crate) fn projected_tool(core: CoreTool, toolset: &Toolset) -> Tool {
     )
     .with_title(descriptor.title.clone())
     .with_annotations(annotation(action, descriptor.title))
+}
+
+/// Test expectation, independent of production's projection code. Preserve
+/// the complete linked AW schema, with exactly one optional host property.
+#[cfg(test)]
+pub(super) fn expected_host_schema(core: CoreTool, mut canonical: Value) -> Value {
+    if core == CoreTool::Bwrite {
+        let properties = canonical["properties"]
+            .as_object_mut()
+            .expect("AW properties");
+        assert!(properties.insert("create_only".into(), serde_json::json!({
+            "type": "boolean",
+            "description": "Atomically create an absent file; never replace an existing entry"
+        })).is_none(), "linked AW already owns create_only");
+        assert!(
+            !canonical["required"]
+                .as_array()
+                .expect("AW required properties")
+                .iter()
+                .any(|key| key == "create_only")
+        );
+    }
+    canonical
 }
 
 /// Apply shared metadata to host-owned non-filesystem operations after the
@@ -585,6 +620,19 @@ fn execute_projected(
         return Err(McpError::invalid_params("tool not found", None));
     }
     let core = core_tool(name).ok_or_else(|| McpError::invalid_params("tool not found", None))?;
+    let mut arguments = arguments;
+    let create_only = if core == CoreTool::Bwrite {
+        match arguments
+            .as_object_mut()
+            .and_then(|args| args.remove("create_only"))
+        {
+            Some(Value::Bool(value)) => value,
+            Some(_) => return Ok(tool_error("fail create_only must be boolean")),
+            None => false,
+        }
+    } else {
+        false
+    };
     let request_limits = match request_limits(machine, core, &arguments, result_budget) {
         Ok(limits) => limits,
         Err(error) => return Ok(error),
@@ -605,6 +653,30 @@ fn execute_projected(
             )));
         }
     };
+    if create_only && let RequestKind::Bwrite(write) = parsed.kind() {
+        return Ok(crate::blocking::run(|| {
+            let cancel = || cancellation.is_cancelled();
+            let create = || -> Result<(), BackendError> {
+                backend.preflight_mutation(&[MutationPath {
+                    path: &write.path,
+                    access: MutationAccess::Write,
+                    extent: MutationExtent::Exact,
+                }])?;
+                let _guard = backend.lock(std::slice::from_ref(&write.path), &cancel)?;
+                let staged = backend.stage_create(&write.path, &write.data, &cancel)?;
+                if cancel() {
+                    return Err(
+                        std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled").into(),
+                    );
+                }
+                staged.commit()
+            };
+            match create() {
+                Ok(()) => CallToolResult::success(vec![ContentBlock::text("ok")]),
+                Err(_) => tool_error("fail create-only publication refused or not confirmed"),
+            }
+        }));
+    }
     let result = crate::blocking::run(|| {
         direct::execute(&*backend, parsed, limits, &|| cancellation.is_cancelled())
     });
@@ -951,7 +1023,7 @@ mod tests {
             let canonical = toolset.filesystem_descriptor(core).unwrap();
             assert_eq!(
                 serde_json::Value::Object(projected.input_schema.as_ref().clone()),
-                canonical.parameters,
+                expected_host_schema(core, canonical.parameters),
                 "{}",
                 core.name()
             );

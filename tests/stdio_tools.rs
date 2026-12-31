@@ -63,6 +63,14 @@ impl Probe {
     }
 
     fn start_with_state(workdir: &Path, state_namespace: Option<&str>) -> Self {
+        Self::start_with_policy(workdir, state_namespace, None)
+    }
+
+    fn start_with_policy(
+        workdir: &Path,
+        state_namespace: Option<&str>,
+        policy: Option<&Path>,
+    ) -> Self {
         let config_dir = workdir.join(".state");
         std::fs::create_dir_all(&config_dir).unwrap();
         let config = config_dir.join("config.jsonc");
@@ -76,7 +84,16 @@ impl Probe {
             Err(error) => panic!("create test profile {}: {error}", config.display()),
         }
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_dotrm"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dotrm"));
+        command
+            .env_remove("DOTRM_ACCESS_POLICY")
+            .env_remove("DOTRM_LOCAL_AUDIT");
+        if let Some(path) = policy {
+            command
+                .env("DOTRM_ACCESS_POLICY", path)
+                .env("DOTRM_LOCAL_AUDIT", "1");
+        }
+        let mut child = command
             .arg("--stdio")
             .current_dir(workdir)
             .env("DOTLINK_CONFIG", &config)
@@ -1299,5 +1316,217 @@ fn stdio_grep_context_and_graph_parity_use_the_shared_contract() {
         json!({"ops":[["grep",{"pattern":"hit","path":"one.txt","before":129}]]}),
     ));
     assert_eq!(invalid_graph["result"]["isError"], true, "{invalid_graph}");
+    probe.finish();
+}
+
+#[test]
+fn create_only_binary_publication_is_scoped_and_never_replaces() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("fixture");
+    std::fs::create_dir(&home).unwrap();
+    let private = root.join("private");
+    std::fs::create_dir(&private).unwrap();
+    let config_dir = home.join(".state");
+    std::fs::create_dir(&config_dir).unwrap();
+    let mut config: Value = serde_json::from_str(&config_json()).unwrap();
+    config["permissions"]["default_allow"] = json!(false);
+    config["permissions"]["allow_rw"] = json!([home]);
+    std::fs::write(config_dir.join("config.jsonc"), config.to_string()).unwrap();
+    let mut probe = Probe::start(&home);
+    probe.request(&initialize_request(1));
+    let listed = probe.request(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    assert!(
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "bwrite"
+                && tool["inputSchema"]["properties"]["create_only"]["type"] == "boolean")
+    );
+    let req = |id, path: &str, data: &str| {
+        call_request(
+            id,
+            "bwrite",
+            json!({"path":path,"data":data,"encoding":"hex","create_only":true}),
+        )
+    };
+    probe.send(&req(3, "target.bin", "00ff"));
+    probe.send(&req(4, "target.bin", "ff00"));
+    let a = probe.response(&json!(3));
+    let b = probe.response(&json!(4));
+    let a_ok = a["result"]["isError"] != true && a.get("error").is_none();
+    let b_ok = b["result"]["isError"] != true && b.get("error").is_none();
+    assert_ne!(
+        a_ok, b_ok,
+        "expected exactly one successful creation: {a} / {b}"
+    );
+    let expected = if a_ok { [0, 255] } else { [255, 0] };
+    assert_eq!(std::fs::read(home.join("target.bin")).unwrap(), expected);
+    for (id, path, data) in [
+        (5, "target.bin", if a_ok { "00ff" } else { "ff00" }),
+        (6, "target.bin", "abab"),
+        (7, "../private/deny.bin", "abab"),
+    ] {
+        let rejected = probe.request(&req(id, path, data));
+        assert!(
+            rejected["result"]["isError"] == true || rejected.get("error").is_some(),
+            "{rejected}"
+        );
+    }
+    assert_eq!(std::fs::read(home.join("target.bin")).unwrap(), expected);
+    assert!(!private.join("deny.bin").exists());
+
+    // Missing and explicit false retain AW's legacy replacement behavior.
+    for (id, args, want) in [
+        (
+            8,
+            json!({"path":"target.bin","data":"1234","encoding":"hex"}),
+            [0x12, 0x34],
+        ),
+        (
+            9,
+            json!({"path":"target.bin","data":"5678","encoding":"hex","create_only":false}),
+            [0x56, 0x78],
+        ),
+    ] {
+        let accepted = probe.request(&call_request(id, "bwrite", args));
+        assert!(
+            accepted.get("error").is_none() && accepted["result"]["isError"] != true,
+            "{accepted}"
+        );
+        assert_eq!(std::fs::read(home.join("target.bin")).unwrap(), want);
+    }
+    for (offset, invalid) in [json!("true"), json!(1), Value::Null]
+        .into_iter()
+        .enumerate()
+    {
+        let rejected = probe.request(&call_request(
+            10 + offset as u64,
+            "bwrite",
+            json!({"path":"target.bin","data":"0000","encoding":"hex","create_only":invalid}),
+        ));
+        assert!(
+            rejected["result"]["isError"] == true || rejected.get("error").is_some(),
+            "{rejected}"
+        );
+        assert_eq!(
+            std::fs::read(home.join("target.bin")).unwrap(),
+            [0x56, 0x78]
+        );
+    }
+    let denied = probe.request(&call_request(
+        13,
+        "bwrite",
+        json!({"path":"../private/deny.bin","data":"0000","encoding":"hex","create_only":false}),
+    ));
+    assert!(
+        denied["result"]["isError"] == true || denied.get("error").is_some(),
+        "{denied}"
+    );
+    assert!(!private.join("deny.bin").exists());
+    probe.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_access_window_reloads_and_denies_before_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let owner = temp.path().canonicalize().unwrap();
+    let root = owner.join("project");
+    std::fs::create_dir(&root).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    let private = root.join(".state/state/abird/dotlink/access-policy-v1");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let policy = private.join("policy.json");
+    let open = json!({
+        "version":1,"paused":false,
+        "windows": (1..=7).map(|weekday| json!({"weekday":weekday,"start":0,"end":1440})).collect::<Vec<_>>()
+    });
+    let save = |value: &Value| std::fs::write(&policy, value.to_string()).unwrap();
+    save(&open);
+    let mut probe = Probe::start_with_policy(&root, None, Some(&policy));
+    let pid = probe.child.id();
+    let initialized = probe.request(&json!({
+        "jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2025-06-18","capabilities":{},
+        "clientInfo":{"name":"access-fixture","version":"1"}}
+    }));
+    assert_eq!(initialized["result"]["serverInfo"]["name"], json!("dotrm"));
+    let path = "fixture-secret-identifier.txt";
+    let marker = "nonlogged-fixture-content";
+    std::fs::write(root.join(path), marker).unwrap();
+    let read = |id| call_request(id, "read", json!({"path":path}));
+    assert!(text_of(&probe.request(&read(2))).contains(marker));
+    let tamper = probe.request(&call_request(
+        20,
+        "write",
+        json!({
+            "path":".state/state/abird/dotlink/access-policy-v1/policy.json",
+            "content":"tampered"
+        }),
+    ));
+    assert!(
+        tamper.get("error").is_some() || tamper["result"]["isError"] == true,
+        "{tamper}"
+    );
+    assert_eq!(std::fs::read_to_string(&policy).unwrap(), open.to_string());
+    let mut paused = open.clone();
+    paused["paused"] = true.into();
+    let source = owner.join("portable.json");
+    std::fs::write(&source, paused.to_string()).unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dotrm"))
+            .args(args)
+            .env("XDG_STATE_HOME", root.join(".state/state"))
+            .env("DOTRM_ACCESS_POLICY", &policy)
+            .output()
+            .unwrap()
+    };
+    let source = source.to_str().unwrap();
+    assert!(cli(&["access-preview", source]).status.success());
+    assert_eq!(std::fs::read_to_string(&policy).unwrap(), open.to_string());
+    assert!(cli(&["access-apply", source]).status.success());
+    let exported = cli(&["access-export"]);
+    assert!(exported.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&exported.stdout).unwrap(),
+        paused
+    );
+    let denied = probe.request(&read(3));
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("local access window")
+    );
+    let rejected = probe.request(&call_request(
+        4,
+        "write",
+        json!({"path":"blocked.txt","content":"blocked"}),
+    ));
+    assert!(rejected.get("error").is_some());
+    assert!(!root.join("blocked.txt").exists());
+    let audit = root.join(format!(".state/state/abird/dotlink/audit-{pid}.json"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Ok(data) = std::fs::read_to_string(&audit)
+            && data.contains("Denied")
+        {
+            assert!(data.contains("Ok"), "{data}");
+            assert!(!data.contains(path) && !data.contains(marker), "{data}");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing audit snapshot"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    save(&json!({"version":1,"paused":false,"windows":[],"allow_rw":["/"]}));
+    assert!(probe.request(&read(5)).get("error").is_some());
+    save(&open);
+    assert!(text_of(&probe.request(&read(6))).contains(marker));
     probe.finish();
 }

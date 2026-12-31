@@ -60,9 +60,10 @@ fn shared_native_cutover_matches_linked_conformance() {
     aw_tools::conformance::validate_with_limits(request_limits)
         .expect("linked aw-tools conformance is internally coherent");
 
-    // Then prove dotlink's actual advertised router is the same canonical
-    // projection after normal policy filtering. Read+write capability exposes
-    // the complete native filesystem surface; shell/Job tools are orthogonal.
+    // Then prove dotlink's actual advertised router is the canonical
+    // projection plus the documented optional host bwrite property after
+    // policy filtering. Read+write capability exposes the complete native
+    // filesystem surface; shell/Job tools are orthogonal.
     let router = LocalMachine::tool_router_for_policy_with_caps(
         Capabilities {
             read: true,
@@ -78,11 +79,20 @@ fn shared_native_cutover_matches_linked_conformance() {
         let route = router
             .get(&vector.tool)
             .unwrap_or_else(|| panic!("dotlink did not advertise {}", vector.tool));
+        let core = CoreTool::from_name(&vector.tool).expect("canonical fixture tool");
+        let expected = shared_native::expected_host_schema(core, vector.parameters.clone());
+        if core == CoreTool::Bwrite {
+            assert_eq!(
+                route.input_schema["properties"]["create_only"],
+                expected["properties"]["create_only"],
+                "host create_only property metadata must be exact"
+            );
+        }
         assert_eq!(
             semantic_schema(serde_json::Value::Object(
                 route.input_schema.as_ref().clone(),
             )),
-            semantic_schema(vector.parameters.clone()),
+            semantic_schema(expected),
             "{} semantic schema drifted from linked aw-tools",
             vector.tool
         );

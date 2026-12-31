@@ -7,3 +7,5 @@ Work from an authorized Git checkout with an identified upstream baseline; keep 
 3. Test behavior through the caller's actual interface. Write positive and negative assertions; distinguish a test not run from a test passed.
 4. For performance changes, collect same-host paired runs and record compiler, build profile, dataset, p50/p95, RSS, and deviations.
 5. A review should include intent, changed trust boundaries, test output, regression risks, rollback, and a short changelog entry. Do not run real tunnels, credentials or services for unit tests.
+
+Changes to access windows or local audit need synthetic MCP fixtures and proof that payloads do not enter the local snapshot.

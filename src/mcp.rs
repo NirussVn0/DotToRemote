@@ -1805,6 +1805,12 @@ impl LocalMachine {
         let access = AccessPolicy::resolve(args.access).await?;
         let mut configured_protected = args.protected_paths.clone();
         configured_protected.push(job_root.to_path_buf());
+        if let Some(dir) = crate::access_window::protected_directory()? {
+            if args.allow_shell {
+                anyhow::bail!("configured access window requires shell disabled");
+            }
+            configured_protected.push(dir);
+        }
         #[cfg(target_os = "linux")]
         if args.allow_shell && args.sandbox_shell {
             for private_root in [
@@ -2407,6 +2413,13 @@ impl LocalMachine {
         context: RequestContext<RoleServer>,
         result_budget: Option<usize>,
     ) -> Result<CallToolResponse, McpError> {
+        if !crate::access_window::admission().await {
+            crate::local_audit::emit(&request.name, false, true);
+            return Err(McpError::invalid_request(
+                "MCP dispatch denied by local access window",
+                None,
+            ));
+        }
         if tools::shared_native::is_native(request.name.as_ref()) {
             tools::shared_native::call(self, request, context, result_budget).await
         } else {
@@ -2671,6 +2684,12 @@ impl rmcp::ServerHandler for LocalMachine {
         request: GetTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, McpError> {
+        if !crate::access_window::admission().await {
+            return Err(McpError::invalid_request(
+                "MCP task result denied by local access window",
+                None,
+            ));
+        }
         let budget = self.request_result_budget(&context);
         let result = self
             .jobs
@@ -2695,6 +2714,12 @@ impl rmcp::ServerHandler for LocalMachine {
         request: UpdateTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
+        if !crate::access_window::admission().await {
+            return Err(McpError::invalid_request(
+                "MCP task update denied by local access window",
+                None,
+            ));
+        }
         // Shell jobs never enter input_required. Validate the shared task id so
         // unknown-task behavior stays precise, then reject an update that has no
         // outstanding server request instead of silently accepting unused input.
@@ -2714,6 +2739,12 @@ impl rmcp::ServerHandler for LocalMachine {
         request: CancelTaskParams,
         context: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
+        if !crate::access_window::admission().await {
+            return Err(McpError::invalid_request(
+                "MCP task cancellation denied by local access window",
+                None,
+            ));
+        }
         let budget = self.request_result_budget(&context);
         self.jobs
             .ensure_native_task(&request.task_id)
@@ -2729,6 +2760,13 @@ impl rmcp::ServerHandler for LocalMachine {
         request: CallToolRequestParams,
         mut context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        if !crate::access_window::admission().await {
+            crate::local_audit::emit(&request.name, false, true);
+            return Err(McpError::invalid_request(
+                "MCP tool calls denied by local access window",
+                None,
+            ));
+        }
         // The outer call owns progress for everything except shell, whose
         // wait has its own deadline-aware sink. No handler can forget a heartbeat.
         let heartbeat = (!is_shell_tool(&request.name))
@@ -2800,6 +2838,11 @@ impl rmcp::ServerHandler for LocalMachine {
                 self.config
                     .log
                     .activity_done(&name, started, tool_call_log_outcome(&result));
+                crate::local_audit::emit(
+                    &name,
+                    !matches!(tool_call_log_outcome(&result), LogOutcome::Error(_)),
+                    false,
+                );
                 return result;
             }
 
@@ -2844,6 +2887,11 @@ impl rmcp::ServerHandler for LocalMachine {
             self.config
                 .log
                 .activity_done(&name, started, tool_call_log_outcome(&result));
+            crate::local_audit::emit(
+                &name,
+                !matches!(tool_call_log_outcome(&result), LogOutcome::Error(_)),
+                false,
+            );
             result
         })
         .await
