@@ -514,6 +514,10 @@ enum Command {
     },
     /// Validate and print portable UTC access settings without applying them.
     AccessPreview { file: PathBuf },
+    /// Print the configured local access policy without secrets.
+    AccessExport,
+    /// Explicitly apply a validated local access policy.
+    AccessApply { file: PathBuf },
     /// Manage local declarative plugins without starting a runtime.
     Plugin {
         /// Dedicated local directory; the parent must already exist.

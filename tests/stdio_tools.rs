@@ -1425,7 +1425,26 @@ fn owner_access_window_reloads_and_denies_before_dispatch() {
     assert_eq!(std::fs::read_to_string(&policy).unwrap(), open.to_string());
     let mut paused = open.clone();
     paused["paused"] = true.into();
-    save(&paused);
+    let source = owner.join("portable.json");
+    std::fs::write(&source, paused.to_string()).unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dotrm"))
+            .args(args)
+            .env("XDG_STATE_HOME", root.join(".state/state"))
+            .env("DOTRM_ACCESS_POLICY", &policy)
+            .output()
+            .unwrap()
+    };
+    let source = source.to_str().unwrap();
+    assert!(cli(&["access-preview", source]).status.success());
+    assert_eq!(std::fs::read_to_string(&policy).unwrap(), open.to_string());
+    assert!(cli(&["access-apply", source]).status.success());
+    let exported = cli(&["access-export"]);
+    assert!(exported.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&exported.stdout).unwrap(),
+        paused
+    );
     let denied = probe.request(&read(3));
     assert!(
         denied["error"]["message"]
