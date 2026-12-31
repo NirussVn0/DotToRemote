@@ -11,7 +11,7 @@ import re
 import stat
 import subprocess
 import sys
-import tempfile
+import uuid
 import threading
 
 CAP = 64 * 1024
@@ -26,16 +26,37 @@ def rel(path):
     return path
 
 
-def snapshot(path, limit):
-    initial = path.lstat()
-    if not stat.S_ISREG(initial.st_mode) or initial.st_nlink != 1:
-        raise ValueError("source must be a regular single-link file")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    flags |= getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    with os.fdopen(os.open(path, flags), "rb") as file:
+def private_dir(path):
+    if os.name != "posix" or not path.is_absolute() or ".." in path.parts:
+        raise ValueError("exchange requires an absolute owner-private POSIX directory")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for part in path.parts[1:]:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            if info.st_uid not in (0, os.getuid()) or (info.st_mode & 0o022 and
+                    not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX)):
+                raise ValueError("directory ancestry is writable by another principal")
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("directory must be owned by the caller and private (0700)")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def snapshot(directory, name, limit, private=False):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as file:
         seen = os.fstat(file.fileno())
-        if not stat.S_ISREG(seen.st_mode) or seen.st_nlink != 1 or not os.path.samestat(initial, seen):
-            raise ValueError("source changed while opening")
+        if not stat.S_ISREG(seen.st_mode) or seen.st_nlink != 1 or seen.st_uid != os.getuid():
+            raise ValueError("source must be an owned regular single-link file")
+        if private and seen.st_mode & 0o077:
+            raise ValueError("registry must be private (0600)")
         data = file.read(limit + 1)
         after = os.fstat(file.fileno())
     if len(data) > limit or (seen.st_size, seen.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
@@ -44,7 +65,11 @@ def snapshot(path, limit):
 
 
 def registry(path):
-    items = json.loads(snapshot(path, 32768))
+    fd = private_dir(path.parent)
+    try:
+        items = json.loads(snapshot(fd, path.name, 32768, private=True))
+    finally:
+        os.close(fd)
     if not isinstance(items, dict) or not 1 <= len(items) <= 32:
         raise ValueError("expected 1–32 configured aliases")
     roots = []
@@ -56,19 +81,26 @@ def registry(path):
             not isinstance(arg, str) or not 0 < len(arg) <= 2048 for arg in argv
         ):
             raise ValueError("invalid transport argv")
+        if not Path(argv[0]).is_absolute():
+            raise ValueError("transport executable must use an absolute path")
         root = Path(spec["workspace"])
         if not root.is_absolute() or not root.is_dir() or root.resolve(strict=True) != root:
             raise ValueError("workspace must be an existing absolute directory without symlinks")
+        if path.is_relative_to(root) or root.is_relative_to(path.parent):
+            raise ValueError("registry and workspaces must be separate")
         if any(root.is_relative_to(other) or other.is_relative_to(root) for other in roots):
             raise ValueError("workspace roots must not overlap")
+        os.close(private_dir(root))
         roots.append(root)
     return items
 
 
 class Client:
     def __init__(self, argv):
-        self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL)
+        import pwd
+        env = {"HOME": pwd.getpwuid(os.getuid()).pw_dir, "PATH": os.defpath, "LANG": "C"}
+        self.proc = subprocess.Popen(argv, cwd="/", env=env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.frames = queue.Queue(8)
         self.counter = 0
         self.closed = threading.Event()
@@ -167,20 +199,25 @@ class Client:
             raise ValueError("peer publication not confirmed")
 
 
-def copy_local(destination, data):
-    fd, name = tempfile.mkstemp(prefix=".exchange-", dir=destination.parent)
+def copy_local(directory, name, data):
+    temporary = ".exchange-" + uuid.uuid4().hex
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory)
     try:
         with os.fdopen(fd, "wb") as file:
             file.write(data)
             file.flush()
             os.fsync(file.fileno())
-        os.link(name, destination)
+        os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory,
+                follow_symlinks=False)
     finally:
-        os.unlink(name)
+        os.unlink(temporary, dir_fd=directory)
 
 
 def execute(args):
-    projects = registry(args.config)
+    # Set in a trusted operator launch environment, never from a job/tool input.
+    path = Path(os.environ["DOTRM_PROJECT_REGISTRY"])
+    projects = registry(path)
     if args.command == "list":
         print(json.dumps(sorted(projects)))
         return
@@ -188,25 +225,28 @@ def execute(args):
     remote = rel(args.remote)
     if not PART.fullmatch(args.local) or args.local.endswith("."):
         raise ValueError("local file must be a single portable filename")
-    local = Path(spec["workspace"]) / args.local
-    data = snapshot(local, CAP) if args.command == "push" else None
-    client = Client(spec["argv"])
+    directory = private_dir(Path(spec["workspace"]))
     try:
-        client.initialize()
-        if data is None:
-            data = client.pull(remote)
-            copy_local(local, data)
-        else:
-            client.push(remote, data)
+        data = snapshot(directory, args.local, CAP) if args.command == "push" else None
+        client = Client(spec["argv"])
+        try:
+            client.initialize()
+            if data is None:
+                data = client.pull(remote)
+                copy_local(directory, args.local, data)
+            else:
+                client.push(remote, data)
+        finally:
+            client.close()
     finally:
-        client.close()
+        os.close(directory)
     print(json.dumps({"direction": args.command, "project": args.project, "path": remote,
                       "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", required=True, type=Path, help="operator-owned project registry")
+    parser.epilog = "Set DOTRM_PROJECT_REGISTRY in the trusted operator environment."
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list")
     for direction in ("pull", "push"):

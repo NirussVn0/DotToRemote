@@ -2,6 +2,7 @@
 """Exercise the exchange CLI over actual DotToRemote stdio using disposable projects."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -19,7 +20,7 @@ def main(binary):
             project = target / "workspace"
             local = base / f"local-{name}"
             project.mkdir(parents=True)
-            local.mkdir()
+            local.mkdir(mode=0o700)
             (project / "input.bin").write_bytes(name.encode() + b"\x00\xff")
             profile = target / "profile.json"
             profile.write_text(json.dumps({
@@ -45,16 +46,30 @@ def main(binary):
                 f"os.execv({str(binary)!r},[{str(binary)!r},'--stdio','--no-http','--no-tunnel',"
                 "'--deny-shell','--deny-network'])\n")
             projects[name] = {"argv": [sys.executable, str(wrapper)], "workspace": str(local)}
-        registry = base / "projects.json"
+        private = base / "configuration"
+        private.mkdir(mode=0o700)
+        registry = private / "projects.json"
         registry.write_text(json.dumps(projects))
+        registry.chmod(0o600)
 
-        def run(*args, ok=True):
-            result = subprocess.run([sys.executable, str(CLIENT), "--config", str(registry), *args],
+        def run(*args, ok=True, config=registry):
+            result = subprocess.run([sys.executable, str(CLIENT), *args],
+                                    env={**os.environ, "DOTRM_PROJECT_REGISTRY": str(config)},
                                     capture_output=True, text=True, timeout=45)
             assert (result.returncode == 0) == ok, (args, result.stdout, result.stderr)
             return json.loads(result.stdout) if ok else None
 
         assert run("list") == ["alpha", "beta"]
+        registry.chmod(0o666)
+        run("list", ok=False)
+        registry.chmod(0o600)
+        embedded = base / "local-alpha" / "projects.json"
+        embedded.write_text(json.dumps(projects))
+        embedded.chmod(0o600)
+        run("list", ok=False, config=embedded)
+        link = private / "link.json"
+        link.symlink_to(registry)
+        run("list", ok=False, config=link)
         run("pull", "unknown", "input.bin", "input.bin", ok=False)
         for name in ("alpha", "beta"):
             expected = name.encode() + b"\x00\xff"

@@ -42,9 +42,9 @@ open a listener or tunnel, or prove that a live ChatGPT Dot can connect.
 
 ## Project-scoped exchange
 
-The optional Python 3.10+ client uses the existing stdio MCP transport, not
+The optional POSIX Python 3.10+ client uses the existing stdio MCP transport, not
 a new service or ChatGPT connector. Create an owner-controlled registry
-outside every shared workspace. Register a separate authorized host profile
+outside every shared workspace (0700 parent, 0600 file). Register a separate authorized host profile
 and non-overlapping local workspace per alias. Registry argv is trusted
 configuration: never import it from a peer, agent, or project file.
 
@@ -64,13 +64,18 @@ The client chooses an alias, not authority or a live Dot identity. For a
 local fixture the argv can launch a trusted wrapper with scoped settings.
 
 ~~~sh
-python3 scripts/project_exchange.py --config /private/projects.json list
-python3 scripts/project_exchange.py --config /private/projects.json pull demo src/input.bin input.bin
+export DOTRM_PROJECT_REGISTRY=/private/config/projects.json
+python3 scripts/project_exchange.py list
+python3 scripts/project_exchange.py pull demo src/input.bin input.bin
 # Run an independently selected local test/browser check.
-python3 scripts/project_exchange.py --config /private/projects.json push demo reports/result.bin result.bin
+python3 scripts/project_exchange.py push demo reports/result.bin result.bin
 ~~~
 
-Use an owner-controlled local directory not writable by other principals.
+Use an owner-controlled 0700 local directory. The client pins its directory
+handle across the exchange and uses a minimal child environment. Configure
+SSH identity/agent explicitly in the trusted launcher if required. Do not
+expose registry or launcher environment selection as an agent tool argument.
+Native Windows client is not supported; existing server behavior is unchanged.
 The local name is a sole filename and pull creates it without overwrite.
 Remote paths are relative, without hidden or parent-traversal components.
 The descriptor-scoped server policy remains authoritative, including its
