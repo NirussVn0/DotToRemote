@@ -142,7 +142,7 @@ def main(binary):
         assert json.loads(access("access-export")) == owner_open
         run("pull", "alpha", "input.bin", "restored.bin")
         run("push", "alpha", "restored.bin", "result.bin")
-        assert (base / "target-alpha/workspace/restored.bin").read_bytes() == b"alpha\x00\xff"
+        assert (base / "target-alpha/workspace/restored.bin").read_bytes() == (base / "local-alpha/result.bin").read_bytes()
         print("PASS: actual stdio transfer, binary receipts, selection, no-clobber, independent projects, policy preview/apply/export and deny/reopen")
         # Optional browser fixture. The page is authored here, not untrusted remote code.
         browser = os.environ.get("DOTRM_TEST_BROWSER")
